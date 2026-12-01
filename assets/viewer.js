@@ -63,25 +63,25 @@
     context: {
       payloadKey: "contexts",
       direction: "RIGHT",
-      emptyText: "시스템 컨텍스트 없음",
+      emptyText: "No system context",
       kinds: { person: "PERSON", system: "EXTERNAL SYSTEM", focal: "FOCAL SYSTEM" },
     },
     dataflow: {
       payloadKey: "dataflows",
       direction: "RIGHT",
-      emptyText: "데이터 흐름 없음",
+      emptyText: "No data flow",
       kinds: { external: "EXTERNAL", process: "PROCESS", store: "DATA STORE" },
     },
     domain: {
       payloadKey: "domains",
       direction: "RIGHT",
-      emptyText: "도메인 모델 없음",
+      emptyText: "No domain model",
       kinds: { entity: "ENTITY", value: "VALUE" },
     },
     state: {
       payloadKey: "states",
       direction: "DOWN",
-      emptyText: "상태 전이 없음",
+      emptyText: "No state machine",
       kinds: { initial: "INITIAL", state: "STATE", final: "FINAL" },
     },
   };
@@ -301,6 +301,10 @@
 
   function asText(value, fallback = "") {
     return value === null || value === undefined ? fallback : String(value);
+  }
+
+  function plural(count, noun) {
+    return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
   }
 
   function clamp(value, min, max) {
@@ -651,7 +655,7 @@
                 id: asText(item.id, `rel-${relIndex + 1}`),
                 source: src,
                 target: dst,
-                label: asText(item.label, "관계"),
+                label: asText(item.label, "Relationship"),
                 sourceCardinality: asText(item.sourceCardinality),
                 targetCardinality: asText(item.targetCardinality),
                 valid: knownIds.has(src) && knownIds.has(dst),
@@ -691,14 +695,14 @@
                 return {
                   source: asText(s.source, "?"),
                   target: asText(s.target, "?"),
-                  label: asText(s.label, "호출"),
+                  label: asText(s.label, "Call"),
                   ...normalizeEvidence(s),
                 };
               })
             : [];
           return {
             name: asText(item.name, `sequence-${idx + 1}`),
-            title: asText(item.title, asText(item.name, "실행 시퀀스")),
+            title: asText(item.title, asText(item.name, "Execution sequence")),
             steps,
           };
         })
@@ -708,13 +712,13 @@
       current,
       base,
       diff: Boolean(source.diff),
-      baseLabel: asText(source.baseLabel, "기준 스냅샷"),
+      baseLabel: asText(source.baseLabel, "Baseline snapshot"),
       viewErrors: Array.isArray(source.viewErrors) ? source.viewErrors.map((v) => asText(v)) : [],
       sequences,
-      contexts: normalizeNetworkViews(source, "contexts", ["person", "system"], "시스템 컨텍스트"),
-      dataflows: normalizeNetworkViews(source, "dataflows", ["external", "process", "store"], "데이터 흐름"),
-      domains: normalizeNetworkViews(source, "domains", ["entity", "value"], "도메인 모델"),
-      states: normalizeNetworkViews(source, "states", ["initial", "state", "final"], "상태 전이"),
+      contexts: normalizeNetworkViews(source, "contexts", ["person", "system"], "System context"),
+      dataflows: normalizeNetworkViews(source, "dataflows", ["external", "process", "store"], "Data flow"),
+      domains: normalizeNetworkViews(source, "domains", ["entity", "value"], "Domain model"),
+      states: normalizeNetworkViews(source, "states", ["initial", "state", "final"], "State machine"),
     };
   }
 
@@ -727,7 +731,7 @@
   }
 
   function statusLabel(status) {
-    return { added: "추가됨", modified: "수정됨", removed: "삭제됨", same: "동일" }[status] || status;
+    return { added: "Added", modified: "Modified", removed: "Removed", same: "Unchanged" }[status] || status;
   }
 
   function nodeSearchText(path, current, base) {
@@ -797,8 +801,8 @@
     const activeNodes = model.nodes.filter((n) => n.current).length;
     const activeEdges = model.edges.filter((e) => e.current).length;
     metrics.append(
-      element("span", "metric-pill", `${activeNodes.toLocaleString()} 모듈`),
-      element("span", "metric-pill", `${activeEdges.toLocaleString()} 연결`)
+      element("span", "metric-pill", `${plural(activeNodes, "module")}`),
+      element("span", "metric-pill", `${plural(activeEdges, "edge")}`)
     );
     if (model.compare) {
       const added = model.nodes.filter((n) => n.status === "added").length;
@@ -821,12 +825,12 @@
     notice.hidden = false;
     const item = element("div", "notice-item");
     const textWrap = element("div");
-    textWrap.appendChild(element("strong", "", `${errors.length}개 분석/뷰 오류`));
+    textWrap.appendChild(element("strong", "", `${plural(errors.length, "analysis/view error")}`));
     if (!state.noticeCollapsed) {
       for (const err of errors.slice(0, 5)) textWrap.appendChild(element("div", "", err));
-      if (errors.length > 5) textWrap.appendChild(element("div", "", `외 ${errors.length - 5}개 오류`));
+      if (errors.length > 5) textWrap.appendChild(element("div", "", `and ${plural(errors.length - 5, "more error")}`));
     }
-    const toggleBtn = element("button", "notice-toggle", state.noticeCollapsed ? "펼치기" : "접기");
+    const toggleBtn = element("button", "notice-toggle", state.noticeCollapsed ? "Expand" : "Collapse");
     toggleBtn.type = "button";
     toggleBtn.addEventListener("click", () => {
       state.noticeCollapsed = !state.noticeCollapsed;
@@ -921,7 +925,7 @@
   }
 
   function buildDirTree(nodes, drillPath) {
-    const root = { id: drillPath, label: drillPath || "전체", dirs: new Map(), files: [] };
+    const root = { id: drillPath, label: drillPath || "All", dirs: new Map(), files: [] };
     for (const node of nodes) {
       const rel = drillPath ? node.path.slice(drillPath.length + 1) : node.path;
       const parts = rel.split("/").filter(Boolean);
@@ -1335,19 +1339,19 @@
     const hiddenTests = sceneData?.hiddenTestCount || 0;
     const testBtn = $("toggle-tests");
     testBtn.setAttribute("aria-pressed", String(Boolean(gs.hideTests)));
-    testBtn.textContent = hiddenTests ? `테스트 숨김 (${hiddenTests})` : "테스트 숨김";
+    testBtn.textContent = hiddenTests ? `Hide tests (${hiddenTests})` : "Hide tests";
     testBtn.disabled = hiddenTests === 0 && !gs.hideTests;
 
     const hiddenTypeOnly = sceneData?.hiddenTypeOnlyCount || 0;
     const typeBtn = $("toggle-typeonly");
     typeBtn.setAttribute("aria-pressed", String(gs.hideTypeOnly));
-    typeBtn.textContent = hiddenTypeOnly ? `TYPE_CHECKING 숨김 (${hiddenTypeOnly})` : "TYPE_CHECKING 숨김";
+    typeBtn.textContent = hiddenTypeOnly ? `Hide TYPE_CHECKING (${hiddenTypeOnly})` : "Hide TYPE_CHECKING";
     typeBtn.disabled = hiddenTypeOnly === 0 && !gs.hideTypeOnly;
 
     const cycleCount = sceneData?.cycleNodes.size || 0;
     const cycleBtn = $("toggle-cycles");
     cycleBtn.setAttribute("aria-pressed", String(gs.cyclesOnly));
-    cycleBtn.textContent = cycleCount ? `순환만 (${cycleCount})` : "순환만";
+    cycleBtn.textContent = cycleCount ? `Cycles only (${cycleCount})` : "Cycles only";
     cycleBtn.disabled = cycleCount === 0 && !gs.cyclesOnly;
 
     $("status-filter").hidden = !state.model?.compare;
@@ -1360,7 +1364,7 @@
     const anchorPill = $("focus-anchor-pill");
     if (gs.focusOnly && gs.focusAnchor) {
       anchorPill.hidden = false;
-      $("focus-anchor-label").textContent = `중심: ${formatAnchorLabel(gs.focusAnchor)}`;
+      $("focus-anchor-label").textContent = `Focus: ${formatAnchorLabel(gs.focusAnchor)}`;
     } else {
       anchorPill.hidden = true;
     }
@@ -1375,7 +1379,7 @@
     } else {
       drillbar.hidden = false;
       const parts = gs.drillPath.split("/");
-      const crumbs = [{ label: "전체", path: "" }];
+      const crumbs = [{ label: "All", path: "" }];
       parts.forEach((part, idx) => crumbs.push({ label: part, path: parts.slice(0, idx + 1).join("/") }));
       crumbs.forEach((c, idx) => {
         if (idx > 0) bc.appendChild(element("span", "crumb-sep", "/"));
@@ -1394,7 +1398,7 @@
       });
       const extCount = sceneData?.externalEdgeCount || 0;
       if (extCount > 0) {
-        extBadge.textContent = `외부 연결 ${extCount}개 숨김`;
+        extBadge.textContent = `${plural(extCount, "external edge")} hidden`;
         extBadge.hidden = false;
       } else {
         extBadge.hidden = true;
@@ -1404,7 +1408,7 @@
     const scaleHint = $("graph-scale-hint");
     if (sceneData && sceneData.visibleLeafCount >= 50 && !gs.focusOnly && !gs.scaleHintDismissed) {
       $("graph-scale-hint-text").textContent =
-        `${sceneData.visibleLeafCount}개 노드 표시 중 · 노드를 Cmd+클릭(F)하거나 패키지를 드릴다운(↘)해 좁혀 보세요`;
+        `Showing ${sceneData.visibleLeafCount} nodes · Cmd+click a node (F) or drill into a package (↘) to narrow down`;
       scaleHint.hidden = false;
     } else {
       scaleHint.hidden = true;
@@ -1413,16 +1417,16 @@
     const emptyTitle = $("graph-empty-title");
     const emptyDesc = $("graph-empty-desc");
     if (gs.cyclesOnly && (!sceneData || !sceneData.rootItems.length)) {
-      emptyTitle.textContent = "순환 의존이 없습니다.";
-      emptyDesc.textContent = "현재 표시 범위에서 순환 참조가 발견되지 않았습니다.";
+      emptyTitle.textContent = "No dependency cycles.";
+      emptyDesc.textContent = "No circular imports in the current scope.";
     } else {
-      emptyTitle.textContent = "표시할 모듈이 없습니다.";
-      emptyDesc.textContent = "검색어나 필터를 완화하거나 테스트 숨김을 해제하세요.";
+      emptyTitle.textContent = "No modules to show.";
+      emptyDesc.textContent = "Loosen the search or filters, or show tests.";
     }
 
     if (sceneData) {
-      const hint = gs.focusOnly && !gs.focusAnchor ? " · Cmd+클릭 또는 더블클릭으로 중심 선택" : "";
-      $("graph-summary").textContent = `${sceneData.visibleLeafCount}개 표시 (${sceneData.keptModuleCount}모듈) · ${sceneData.bundles.length}개 연결${hint}`;
+      const hint = gs.focusOnly && !gs.focusAnchor ? " · Cmd+click or double-click to pick a focus" : "";
+      $("graph-summary").textContent = `${sceneData.visibleLeafCount} shown (${plural(sceneData.keptModuleCount, "module")}) · ${plural(sceneData.bundles.length, "edge")}${hint}`;
     }
     syncUrlHash();
   }
@@ -1624,7 +1628,7 @@
           colBtn.appendChild(svgElement("rect", { width: "20", height: "18", rx: "4" }));
           svgText(colBtn, 10, 13, "−", "", { "text-anchor": "middle" });
           const colTip = svgElement("title");
-          colTip.textContent = "패키지 접기";
+          colTip.textContent = "Collapse package";
           colBtn.appendChild(colTip);
           g.appendChild(colBtn);
           const drillBtn = svgElement("g", {
@@ -1636,7 +1640,7 @@
           drillBtn.appendChild(svgElement("rect", { width: "22", height: "18", rx: "4" }));
           svgText(drillBtn, 11, 13, "↘", "", { "text-anchor": "middle" });
           const drillTip = svgElement("title");
-          drillTip.textContent = "이 패키지 내부만 보기 (드릴다운)";
+          drillTip.textContent = "Show only this package (drill down)";
           drillBtn.appendChild(drillTip);
           g.appendChild(drillBtn);
           groupLayer.appendChild(g);
@@ -1668,7 +1672,7 @@
         "data-graph-key": bundle.key,
         "data-interactive": "true",
       });
-      g.appendChild(svgElement("path", { d, class: "g-edge-hit", tabindex: "0", role: "button", "aria-label": `${bundle.source}에서 ${bundle.target}로 ${bundle.weight}개 연결` }));
+      g.appendChild(svgElement("path", { d, class: "g-edge-hit", tabindex: "0", role: "button", "aria-label": `${plural(bundle.weight, "import")} from ${bundle.source} to ${bundle.target}` }));
       const classes = ["g-edge-line"];
       if (bundle.typeOnly) classes.push("is-type-only");
       if (bundle.status !== "same") classes.push(`is-${bundle.status}`);
@@ -1727,7 +1731,7 @@
           expBtn.appendChild(svgElement("rect", { class: "g-node-badge", width: "20", height: "18", rx: "4" }));
           svgText(expBtn, 10, 13, "+", "g-node-badge-text", { "text-anchor": "middle" });
           const expTip = svgElement("title");
-          expTip.textContent = "제자리에서 펼치기";
+          expTip.textContent = "Expand in place";
           expBtn.appendChild(expTip);
           g.appendChild(expBtn);
           const diffSummary =
@@ -1739,7 +1743,7 @@
             g,
             13,
             60,
-            item.internalEdges ? `내부 연결 ${item.internalEdges}개 · + 펼침` : "패키지 · + 펼침 / 더블클릭",
+            item.internalEdges ? `${plural(item.internalEdges, "internal edge")} · + expand` : "Package · + expand / double-click",
             "g-node-doc"
           );
         } else {
@@ -1750,12 +1754,12 @@
           g.appendChild(svgElement("circle", { class: "g-status-dot", cx: "13", cy: "18", r: "4" }));
           svgText(g, 23, 22, truncate(item.label, 21), "g-node-title");
           svgText(g, 13, 41, `${symCount} symbols${state.model.compare ? ` · ${statusLabel(item.status)}` : ""}`, "g-node-meta");
-          svgText(g, 13, 56, truncate(asText(active.doc, "문서 설명 없음"), 27), "g-node-doc");
+          svgText(g, 13, 56, truncate(asText(active.doc, "No docstring"), 27), "g-node-doc");
         }
         if (gs.focusOnly && gs.focusAnchor?.type === "node" && gs.focusAnchor.key === item.id) {
           const badgeX = item.kind === "package" ? item.width - 68 : item.width - 42;
           g.appendChild(svgElement("rect", { class: "g-anchor-badge", x: badgeX, y: 10, width: "32", height: "16", rx: "8" }));
-          svgText(g, badgeX + 16, 21, "중심", "g-anchor-badge-text", { "text-anchor": "middle" });
+          svgText(g, badgeX + 16, 21, "Focus", "g-anchor-badge-text", { "text-anchor": "middle" });
         }
         const title = svgElement("title");
         title.textContent = item.kind === "package" ? item.pkgPath : item.path;
@@ -1945,7 +1949,7 @@
     return Boolean(g.hover?.type === type && g.hover.key === key);
   }
 
-  function buildDocBlock(label, value, emptyText = "설명 없음", kind = "") {
+  function buildDocBlock(label, value, emptyText = "No description", kind = "") {
     const cleaned = formatDocText(value);
     const box = element("div", `compare-side${kind ? ` ${kind}` : ""}`);
     box.appendChild(element("span", "detail-label", label));
@@ -1979,7 +1983,7 @@
     const drawRows = (limit) => {
       list.replaceChildren();
       if (!names.length) {
-        list.appendChild(element("div", "doc-block empty", "심볼 없음"));
+        list.appendChild(element("div", "doc-block empty", "No symbols"));
         return;
       }
       for (const name of names.slice(0, limit)) {
@@ -1993,7 +1997,7 @@
         list.appendChild(row);
       }
       if (names.length > limit) {
-        const moreBtn = element("button", "list-more-btn", `나머지 ${names.length - limit}개 심볼 모두 보기`);
+        const moreBtn = element("button", "list-more-btn", `Show all ${names.length - limit} remaining symbols`);
         moreBtn.type = "button";
         moreBtn.addEventListener("click", () => drawRows(names.length));
         list.appendChild(moreBtn);
@@ -2012,7 +2016,7 @@
     const drawRows = (limit) => {
       list.replaceChildren();
       if (!edges.length) {
-        list.appendChild(element("div", "doc-block empty", "없음"));
+        list.appendChild(element("div", "doc-block empty", "None"));
         return;
       }
       for (const edge of edges.slice(0, limit)) {
@@ -2034,7 +2038,7 @@
         mainBtn.appendChild(head);
         if (edge.imports?.length) {
           const shown = edge.imports.slice(0, 4).join(", ");
-          const suffix = edge.imports.length > 4 ? ` 외 ${edge.imports.length - 4}` : "";
+          const suffix = edge.imports.length > 4 ? ` +${edge.imports.length - 4} more` : "";
           mainBtn.appendChild(element("span", "dep-imports", `import ${shown}${suffix}`));
         }
         mainBtn.addEventListener("click", () => {
@@ -2050,14 +2054,14 @@
 
         const focusBtn = element("button", "dep-focus-btn", "◎");
         focusBtn.type = "button";
-        focusBtn.title = `${shortPath} 중심으로 보기`;
-        focusBtn.setAttribute("aria-label", `${shortPath} 중심으로 보기`);
+        focusBtn.title = `Focus on ${shortPath}`;
+        focusBtn.setAttribute("aria-label", `Focus on ${shortPath}`);
         focusBtn.addEventListener("click", () => revealGraphModule(otherPath, { focus: true }));
         row.append(mainBtn, focusBtn);
         list.appendChild(row);
       }
       if (edges.length > limit) {
-        const moreBtn = element("button", "list-more-btn", `나머지 ${edges.length - limit}개 모두 보기`);
+        const moreBtn = element("button", "list-more-btn", `Show all ${edges.length - limit} remaining`);
         moreBtn.type = "button";
         moreBtn.addEventListener("click", () => drawRows(edges.length));
         list.appendChild(moreBtn);
@@ -2070,7 +2074,7 @@
 
   function makeKicker(label, isPreview) {
     const kicker = element("div", "inspector-kicker", label);
-    if (isPreview) kicker.appendChild(element("span", "preview-tag", "미리보기"));
+    if (isPreview) kicker.appendChild(element("span", "preview-tag", "Preview"));
     return kicker;
   }
 
@@ -2082,7 +2086,7 @@
     const sd = gs.layout?.sceneData;
     if (!item || !sd) {
       root.replaceChildren(
-        element("div", "empty-copy", "패키지·모듈·연결을 선택하면\n상세 정보와 코드 근거가 표시됩니다.")
+        element("div", "empty-copy", "Select a package, module, or edge\nto see details and code evidence.")
       );
       return;
     }
@@ -2099,7 +2103,7 @@
           element(
             "div",
             "inspector-path",
-            `${pkg.fileCount}개 파일${pkg.internalEdges ? ` · 내부 연결 ${pkg.internalEdges}개` : ""}`
+            `${plural(pkg.fileCount, "file")}${pkg.internalEdges ? ` · ${plural(pkg.internalEdges, "internal edge")}` : ""}`
           )
         );
         if (state.model.compare) {
@@ -2108,15 +2112,15 @@
             element(
               "span",
               `change-pill ${packageCardStatus(s)}`,
-              `+${s.added} 추가 · ~${s.modified} 수정 · -${s.removed} 삭제`
+              `+${s.added} added · ~${s.modified} modified · -${s.removed} removed`
             )
           );
         }
         const actions = element("div", "inspector-actions");
-        const toggleBtn = element("button", "action-btn", leaf ? "제자리에서 펼치기 (+)" : "패키지 접기 (−)");
+        const toggleBtn = element("button", "action-btn", leaf ? "Expand in place (+)" : "Collapse package (−)");
         toggleBtn.type = "button";
         toggleBtn.addEventListener("click", () => togglePackage(pkg.pkgPath, leaf ? "expand" : "collapse"));
-        const drillBtn = element("button", "action-btn", "내부만 보기 (드릴다운)");
+        const drillBtn = element("button", "action-btn", "Show only inside (drill down)");
         drillBtn.type = "button";
         drillBtn.addEventListener("click", () => {
           gs.drillPath = pkg.pkgPath;
@@ -2146,7 +2150,7 @@
         const focusBtn = element(
           "button",
           "action-btn",
-          isCurrentAnchor ? "초점 해제 (Esc)" : "이 모듈 중심으로 보기 (F)"
+          isCurrentAnchor ? "Clear focus (Esc)" : "Focus on this module (F)"
         );
         focusBtn.type = "button";
         focusBtn.addEventListener("click", () => {
@@ -2160,18 +2164,18 @@
         if (state.model.compare && current && before && stableStringify(current.doc) !== stableStringify(before.doc)) {
           const grid = element("div", "compare-grid");
           grid.append(
-            buildDocBlock("현재 설명", asText(current.doc), "설명 없음", "current"),
-            buildDocBlock(`${state.payload.baseLabel} 설명`, asText(before.doc), "기준 설명 없음", "before")
+            buildDocBlock("Current description", asText(current.doc), "No description", "current"),
+            buildDocBlock(`${state.payload.baseLabel} description`, asText(before.doc), "No baseline description", "before")
           );
           box.appendChild(grid);
         } else {
           const fileDoc = formatDocText((current || before)?.doc);
-          box.appendChild(element("div", "detail-label", "모듈 설명"));
+          box.appendChild(element("div", "detail-label", "Module docstring"));
           box.appendChild(
             element(
               "div",
               `doc-block${fileDoc ? "" : " empty"}`,
-              fileDoc || "설명 없음"
+              fileDoc || "No description"
             )
           );
         }
@@ -2191,8 +2195,8 @@
         box.appendChild(element("div", "inspector-rule"));
         const depWrap = element("div", "compare-grid");
         depWrap.append(
-          renderFileDepSection("의존 대상", downstream, "downstream", sd),
-          renderFileDepSection("호출자", upstream, "upstream", sd)
+          renderFileDepSection("Dependencies", downstream, "downstream", sd),
+          renderFileDepSection("Dependents", upstream, "upstream", sd)
         );
         box.appendChild(depWrap);
 
@@ -2206,11 +2210,11 @@
           stableStringify(current.symbols) !== stableStringify(before.symbols)
         ) {
           symWrap.append(
-            renderSymbolList("현재 심볼", current, hq),
-            renderSymbolList(`${state.payload.baseLabel} 심볼`, before, hq)
+            renderSymbolList("Current symbols", current, hq),
+            renderSymbolList(`${state.payload.baseLabel} symbols`, before, hq)
           );
         } else {
-          symWrap.appendChild(renderSymbolList("심볼", current || before, hq));
+          symWrap.appendChild(renderSymbolList("Symbols", current || before, hq));
         }
         box.appendChild(symWrap);
         root.replaceChildren(box);
@@ -2233,7 +2237,7 @@
         box.appendChild(element("span", `change-pill ${bundle.status}`, statusLabel(bundle.status)));
       }
       if (bundle.typeOnly) {
-        box.appendChild(element("span", "stale-badge", "TYPE_CHECKING 전용"));
+        box.appendChild(element("span", "stale-badge", "TYPE_CHECKING only"));
       }
 
       if (bundle.weight === 1) {
@@ -2244,7 +2248,7 @@
         box.appendChild(element("div", "inspector-path", edge.line ? `source line ${edge.line}` : "line unknown"));
         if (edge.imports?.length) {
           box.appendChild(element("div", "inspector-rule"));
-          box.appendChild(element("div", "detail-label", `가져오는 심볼 (${edge.imports.length})`));
+          box.appendChild(element("div", "detail-label", `Imported symbols (${edge.imports.length})`));
           const tags = element("div", "import-tags");
           for (const symName of edge.imports) {
             tags.appendChild(element("span", "import-tag", symName));
@@ -2259,20 +2263,20 @@
         if (state.model.compare && (tCur || tBase) && asText(tCur?.doc) !== asText(tBase?.doc)) {
           const grid = element("div", "compare-grid");
           grid.append(
-            buildDocBlock("대상 모듈 · 현재", asText(tCur?.doc), "설명 없음", "current"),
-            buildDocBlock(`대상 모듈 · ${state.payload.baseLabel}`, asText(tBase?.doc), "기준 설명 없음", "before")
+            buildDocBlock("Target module · current", asText(tCur?.doc), "No description", "current"),
+            buildDocBlock(`Target module · ${state.payload.baseLabel}`, asText(tBase?.doc), "No baseline description", "before")
           );
           box.appendChild(grid);
         } else {
           const targetDoc = formatDocText(tCur?.doc || tBase?.doc);
-          box.appendChild(element("div", "detail-label", "대상 모듈 설명"));
+          box.appendChild(element("div", "detail-label", "Target module docstring"));
           box.appendChild(
-            element("div", `doc-block${targetDoc ? "" : " empty"}`, targetDoc || "설명 없음")
+            element("div", `doc-block${targetDoc ? "" : " empty"}`, targetDoc || "No description")
           );
         }
       } else {
         box.appendChild(element("div", "inspector-rule"));
-        box.appendChild(element("div", "detail-label", `포함된 import (${bundle.items.length}건)`));
+        box.appendChild(element("div", "detail-label", `Included imports (${bundle.items.length})`));
         const list = element("div", "bundle-list");
         for (const e of bundle.items.slice(0, 60)) {
           const row = element("div", "bundle-row");
@@ -2280,7 +2284,7 @@
           leftWrap.appendChild(element("div", "bundle-path", `${e.source} → ${e.target}`));
           if (e.imports?.length) {
             const shown = e.imports.slice(0, 6).join(", ");
-            const suffix = e.imports.length > 6 ? ` 외 ${e.imports.length - 6}` : "";
+            const suffix = e.imports.length > 6 ? ` +${e.imports.length - 6} more` : "";
             leftWrap.appendChild(element("div", "bundle-imports", `from … import ${shown}${suffix}`));
           }
           const rightText = `${e.line ? `L${e.line}` : ""}${e.typeOnly ? " · TC" : ""}${state.model.compare && e.status !== "same" ? ` · ${statusLabel(e.status)}` : ""}`;
@@ -2288,7 +2292,7 @@
           list.appendChild(row);
         }
         if (bundle.items.length > 60) {
-          list.appendChild(element("div", "doc-block empty", `외 ${bundle.items.length - 60}개 import`));
+          list.appendChild(element("div", "doc-block empty", `+${bundle.items.length - 60} more imports`));
         }
         box.appendChild(list);
       }
@@ -2415,9 +2419,9 @@
     if (!state.model?.nodeByPath.has(modulePath)) return;
     const gs = state.graph;
     const cleared = [];
-    if (gs.focusOnly) cleared.push("초점 모드(F)");
-    if (gs.drillPath) cleared.push("드릴다운");
-    if (gs.cyclesOnly) cleared.push("순환만");
+    if (gs.focusOnly) cleared.push("focus mode (F)");
+    if (gs.drillPath) cleared.push("drill-down");
+    if (gs.cyclesOnly) cleared.push("cycles only");
     const prev = cleared.length
       ? {
           drillPath: gs.drillPath,
@@ -2443,8 +2447,8 @@
     revealGraphModule(modulePath, { clearFilters: true }).then(() => {
       if (prev) {
         showToast(
-          `${cleared.join("·")}을(를) 해제하고 이동했습니다`,
-          "되돌리기",
+          `Cleared ${cleared.join(", ")} to show the module`,
+          "Undo",
           () => {
             gs.drillPath = prev.drillPath;
             gs.cyclesOnly = prev.cyclesOnly;
@@ -2497,22 +2501,22 @@
       let reason = "";
       if (stem === q || fileName === q) {
         rank = 0;
-        reason = "파일명 일치";
+        reason = "Exact file name";
       } else if (fileName.startsWith(q)) {
         rank = 1;
-        reason = "파일명";
+        reason = "File name";
       } else if (fileName.includes(q)) {
         rank = 2;
-        reason = "파일명";
+        reason = "File name";
       } else if (lowerPath.includes(q)) {
         rank = 3;
-        reason = "경로";
+        reason = "Path";
       } else if (matchedSym) {
         rank = symRank;
-        reason = `심볼: ${matchedSym}`;
+        reason = `Symbol: ${matchedSym}`;
       } else if (docLower.includes(q)) {
         rank = 6;
-        reason = "설명";
+        reason = "Docstring";
       }
       if (rank >= 99) continue;
       const isHiddenTest = Boolean(gs.hideTests && node.isTest);
@@ -2549,8 +2553,8 @@
     }
     box.replaceChildren();
     const headText = visible.length
-      ? `검색 결과 ${results.length}개 · ${gs.searchIndex + 1}/${results.length} · Enter로 이동`
-      : `"${raw.trim()}" 일치 결과 없음`;
+      ? `${plural(results.length, "result")} · ${gs.searchIndex + 1}/${results.length} · Enter to jump`
+      : `No matches for "${raw.trim()}"`;
     box.appendChild(element("div", "search-dropdown-head", headText));
 
     visible.forEach((res, idx) => {
@@ -2563,7 +2567,7 @@
       main.appendChild(element("span", "search-result-title", parts.pop() || res.path));
       main.appendChild(element("span", "search-result-path", res.path));
       const badges = element("div", "search-result-badges");
-      if (res.isHiddenTest) badges.appendChild(element("span", "search-reason test-pill", "테스트"));
+      if (res.isHiddenTest) badges.appendChild(element("span", "search-reason test-pill", "Test"));
       badges.appendChild(element("span", "search-reason", res.reason));
       btn.append(main, badges);
       btn.addEventListener("mousedown", (event) => event.preventDefault());
@@ -2582,7 +2586,7 @@
 
   function makeJumpToGraphButton(evidencePath) {
     if (!evidencePath || !state.model?.nodeByPath.has(evidencePath)) return null;
-    const btn = element("button", "action-btn", "그래프에서 모듈 보기");
+    const btn = element("button", "action-btn", "Show module in graph");
     btn.type = "button";
     btn.addEventListener("click", () => jumpToGraphModule(evidencePath));
     return btn;
@@ -2885,7 +2889,7 @@
       return { width: 256, height };
     }
     const titleLines = wrapLines(node.label, 25, 2);
-    const descLines = wrapLines(node.description || node.doc || "설명 없음", 32, 3);
+    const descLines = wrapLines(node.description || node.doc || "No description", 32, 3);
     const height = Math.max(98, 42 + titleLines.length * 16 + descLines.length * 14 + 20);
     return { width: 248, height };
   }
@@ -2916,17 +2920,17 @@
     }
     if (isNode && rec.attributes?.length) {
       box.appendChild(element("div", "inspector-rule"));
-      box.appendChild(element("div", "detail-label", "속성"));
+      box.appendChild(element("div", "detail-label", "Attributes"));
       box.appendChild(element("div", "doc-block", rec.attributes.join("\n")));
     }
     if (rec.stale) {
-      const reason = rec.staleReason === "missing" ? "근거 삭제됨 (missing)" : "근거 변경됨 (stale)";
+      const reason = rec.staleReason === "missing" ? "Evidence removed (missing)" : "Evidence changed (stale)";
       box.appendChild(element("span", "stale-badge", reason));
     }
     box.appendChild(element("div", "inspector-rule"));
-    box.appendChild(element("div", "detail-label", "근거 위치"));
+    box.appendChild(element("div", "detail-label", "Evidence location"));
     const loc = [rec.path, rec.symbol, rec.line ? `L${rec.line}` : ""].filter(Boolean).join(" · ");
-    box.appendChild(element("div", `doc-block${loc ? "" : " empty"}`, loc || "소스 위치 없음"));
+    box.appendChild(element("div", `doc-block${loc ? "" : " empty"}`, loc || "No source location"));
 
     const jumpBtn = makeJumpToGraphButton(rec.path);
     if (jumpBtn) {
@@ -2939,14 +2943,14 @@
     if (rec.stale) {
       const grid = element("div", "compare-grid");
       grid.append(
-        buildDocBlock("현재 설명", rec.doc, "현재 설명 없음", "current"),
-        buildDocBlock("저장된 설명", rec.savedDoc, "저장된 설명 없음", "before")
+        buildDocBlock("Current description", rec.doc, "No current description", "current"),
+        buildDocBlock("Saved description", rec.savedDoc, "No saved description", "before")
       );
       box.appendChild(grid);
     } else {
       const cleanedDoc = formatDocText(rec.doc);
-      box.appendChild(element("div", "detail-label", "설명"));
-      box.appendChild(element("div", `doc-block${cleanedDoc ? "" : " empty"}`, cleanedDoc || "설명 없음"));
+      box.appendChild(element("div", "detail-label", "Description"));
+      box.appendChild(element("div", `doc-block${cleanedDoc ? "" : " empty"}`, cleanedDoc || "No description"));
     }
     root.replaceChildren(box);
   }
@@ -2960,7 +2964,7 @@
     const item = st.selected || st.hover;
     const isPreview = !st.selected && Boolean(st.hover);
     if (!view || !item) {
-      root.replaceChildren(element("div", "empty-copy", "노드나 관계를 선택하면\n근거와 설명이 표시됩니다."));
+      root.replaceChildren(element("div", "empty-copy", "Select a node or relationship\nto see its evidence and description."));
       return;
     }
     const isNode = item.type === "node";
@@ -2968,7 +2972,7 @@
       ? view.nodes.find((n) => n.id === item.key)
       : view.relationships.find((r) => r.id === item.key);
     if (!record) {
-      root.replaceChildren(element("div", "empty-copy", "항목을 찾을 수 없습니다."));
+      root.replaceChildren(element("div", "empty-copy", "Item not found."));
       return;
     }
     const kindLabel =
@@ -3159,7 +3163,7 @@
           class: "i-edge-hit",
           tabindex: "0",
           role: "button",
-          "aria-label": `${rel.label}${rel.stale ? ", 근거 변경" : ""}`,
+          "aria-label": `${rel.label}${rel.stale ? ", evidence changed" : ""}`,
         })
       );
       g.appendChild(
@@ -3311,7 +3315,7 @@
             svgText(g, 14, bodyTop + 10 + 8 * 15, `+ ${attrs.length - 8} more`, "i-node-attr");
           }
         } else {
-          const descLines = wrapLines(node.description || node.doc || "설명 없음", 32, 3);
+          const descLines = wrapLines(node.description || node.doc || "No description", 32, 3);
           descLines.forEach((line, idx) => svgText(g, 14, bodyTop + 10 + idx * 14, line, "i-node-desc"));
         }
       }
@@ -3321,7 +3325,7 @@
     scene.append(edgeLayer, nodeLayer);
     svg.appendChild(scene);
     viewports[mode].setScene(scene, totalW, totalH, forceFit);
-    summary.textContent = `${view.title} · ${view.nodes.length}개 요소 · ${view.relationships.length}개 관계`;
+    summary.textContent = `${view.title} · ${plural(view.nodes.length, "element")} · ${plural(view.relationships.length, "relationship")}`;
     renderInterpretedInspector(mode);
   }
 
@@ -3394,7 +3398,7 @@
       sequence && state.sequence.step !== null ? sequence.steps[state.sequence.step] : null;
     if (!step) {
       detail.replaceChildren(
-        element("div", "empty-copy", "단계를 선택하면 호출 상세와 코드 근거가 여기에 표시됩니다.")
+        element("div", "empty-copy", "Select a step to see call details and code evidence here.")
       );
       return;
     }
@@ -3413,7 +3417,7 @@
     const list = state.payload?.sequences || [];
     select.replaceChildren();
     if (!list.length) {
-      const opt = element("option", "", "시퀀스 없음");
+      const opt = element("option", "", "No sequences");
       opt.value = "";
       select.appendChild(opt);
       select.disabled = true;
@@ -3428,7 +3432,7 @@
       if (!list.some((s) => s.name === state.sequence.name)) state.sequence.name = list[0].name;
       select.value = state.sequence.name;
     }
-    syncViewSelector("sequence", list, "시퀀스 없음");
+    syncViewSelector("sequence", list, "No sequences");
 
     const sequence = list.find((s) => s.name === state.sequence.name) || null;
     const svg = $("sequence-svg");
@@ -3438,7 +3442,7 @@
 
     if (!sequence) {
       $("sequence-empty").hidden = false;
-      $("sequence-summary").textContent = "시퀀스 없음";
+      $("sequence-summary").textContent = "No sequences";
       renderSequenceDetail(null);
       return;
     }
@@ -3506,7 +3510,7 @@
           class: "sequence-hit",
           tabindex: "0",
           role: "button",
-          "aria-label": `${idx + 1}단계 ${step.label}`,
+          "aria-label": `Step ${idx + 1}: ${step.label}`,
         })
       );
       g.appendChild(
@@ -3541,12 +3545,12 @@
       btn.appendChild(
         element("span", "step-number", `${String(idx + 1).padStart(2, "0")}  ${step.source} → ${step.target}`)
       );
-      btn.appendChild(element("span", "step-label", `${step.label}${step.stale ? " · 근거 변경" : ""}`));
+      btn.appendChild(element("span", "step-label", `${step.label}${step.stale ? " · evidence changed" : ""}`));
       btn.appendChild(
         element(
           "span",
           `step-doc${step.stale ? " is-stale" : ""}`,
-          firstDocSummary(step.doc) || step.path || "근거 없음"
+          firstDocSummary(step.doc) || step.path || "No evidence"
         )
       );
       stepList.appendChild(btn);
@@ -3554,7 +3558,7 @@
 
     svg.appendChild(scene);
     viewports.sequence.setScene(scene, totalW, totalH, forceFit);
-    $("sequence-summary").textContent = `${sequence.title} · ${sequence.steps.length}단계 · ${actors.length}개 참여자`;
+    $("sequence-summary").textContent = `${sequence.title} · ${plural(sequence.steps.length, "step")} · ${plural(actors.length, "participant")}`;
     renderSequenceDetail(sequence);
     if (state.mode === "sequence") syncUrlHash();
   }
@@ -3603,7 +3607,7 @@
     }
 
     const root = {
-      name: "전체",
+      name: "All",
       path: "",
       type: "directory",
       children: new Map(),
@@ -3773,7 +3777,7 @@
     chain.reverse();
     chain.forEach((node, idx) => {
       if (idx) crumb.appendChild(element("span", "crumb-sep", "/"));
-      const btn = element("button", "crumb-btn", node.name || "전체");
+      const btn = element("button", "crumb-btn", node.name || "All");
       btn.type = "button";
       btn.dataset.treemapCrumb = node.path;
       if (idx === chain.length - 1) btn.setAttribute("aria-current", "page");
@@ -3784,14 +3788,14 @@
     const totalTests = state.model ? state.model.nodes.filter((n) => (n.current || n.base) && n.isTest).length : 0;
     const testToggleBtn = $("treemap-toggle-tests");
     testToggleBtn.setAttribute("aria-pressed", String(Boolean(state.graph.hideTests)));
-    testToggleBtn.textContent = totalTests ? `테스트 숨김 (${totalTests})` : "테스트 숨김";
+    testToggleBtn.textContent = totalTests ? `Hide tests (${totalTests})` : "Hide tests";
     testToggleBtn.disabled = totalTests === 0 && !state.graph.hideTests;
 
     const svg = $("treemap-svg");
     svg.replaceChildren();
     if (!entries.length) {
       $("treemap-empty").hidden = false;
-      $("treemap-summary").textContent = "표시할 파일 없음";
+      $("treemap-summary").textContent = "No files to show";
       renderTreemapInspector();
       return;
     }
@@ -3834,7 +3838,7 @@
         const sub =
           entry.type === "directory"
             ? `${entry.fileCount} files · ${formatBytes(entry.sizeBytes)}`
-            : `${formatBytes(entry.sizeBytes)}${entry.status === "removed" ? " · 삭제" : ""}`;
+            : `${formatBytes(entry.sizeBytes)}${entry.status === "removed" ? " · removed" : ""}`;
         svgText(g, 9, 38, truncate(sub, Math.max(6, Math.floor((pos.width - 14) / 6.5))), "treemap-cell-size");
       }
       const title = svgElement("title");
@@ -3843,7 +3847,7 @@
       svg.appendChild(g);
     }
 
-    $("treemap-summary").textContent = `${current.path || "전체"} · ${entries.length}개 항목 · ${formatBytes(current.sizeBytes)}`;
+    $("treemap-summary").textContent = `${current.path || "All"} · ${plural(entries.length, "item")} · ${formatBytes(current.sizeBytes)}`;
     renderTreemapInspector();
     if (state.mode === "treemap") syncUrlHash();
   }
@@ -3856,7 +3860,7 @@
     if (!record) {
       const current = state.treemap.tree && findTreemapNode(state.treemap.tree, state.treemap.path);
       const box = element("div");
-      box.appendChild(element("div", "detail-label", "현재 디렉터리 항목"));
+      box.appendChild(element("div", "detail-label", "Items in this folder"));
       const list = element("div", "treemap-entry-list");
       const entries = current
         ? [...current.children.values()].sort((a, b) => b.sizeBytes - a.sizeBytes || a.name.localeCompare(b.name, "en"))
@@ -3882,7 +3886,7 @@
       box.appendChild(element("span", `change-pill ${record.status}`, statusLabel(record.status)));
     }
     box.appendChild(element("div", "inspector-rule"));
-    box.appendChild(element("div", "detail-label", "크기"));
+    box.appendChild(element("div", "detail-label", "Size"));
     box.appendChild(element("div", "doc-block", formatBytes(record.sizeBytes)));
     if (record.type === "file") {
       const jumpBtn = makeJumpToGraphButton(record.path);
@@ -3892,15 +3896,15 @@
         box.appendChild(actions);
       }
       box.appendChild(element("div", "inspector-rule"));
-      box.appendChild(element("div", "detail-label", "모듈 설명"));
+      box.appendChild(element("div", "detail-label", "Module docstring"));
       const treemapDoc = formatDocText(record.source?.doc);
       box.appendChild(
-        element("div", `doc-block${treemapDoc ? "" : " empty"}`, treemapDoc || "설명 없음")
+        element("div", `doc-block${treemapDoc ? "" : " empty"}`, treemapDoc || "No description")
       );
     } else {
       box.appendChild(element("div", "inspector-rule"));
-      box.appendChild(element("div", "detail-label", "포함"));
-      box.appendChild(element("div", "doc-block", `${record.fileCount}개 파일`));
+      box.appendChild(element("div", "detail-label", "Contains"));
+      box.appendChild(element("div", "doc-block", `${plural(record.fileCount, "file")}`));
     }
     root.replaceChildren(box);
   }
@@ -4020,15 +4024,15 @@
     try {
       const headers = state.etag ? { "If-None-Match": state.etag } : {};
       const response = await fetch("./data.json", { cache: "no-store", headers });
-      const now = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       if (response.status === 304) {
-        updateLoadStatus(state.lastUpdatedLabel ? `동기화됨 · ${state.lastUpdatedLabel}` : "실시간 연결");
+        updateLoadStatus(state.lastUpdatedLabel ? `Synced · ${state.lastUpdatedLabel}` : "Live");
         return;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const respEtag = response.headers.get("ETag");
       if (respEtag && respEtag === state.etag) {
-        updateLoadStatus(state.lastUpdatedLabel ? `동기화됨 · ${state.lastUpdatedLabel}` : "실시간 연결");
+        updateLoadStatus(state.lastUpdatedLabel ? `Synced · ${state.lastUpdatedLabel}` : "Live");
         return;
       }
       const raw = await response.json();
@@ -4036,14 +4040,14 @@
       else {
         const sig = stableStringify(raw);
         if (sig === state.signature) {
-          updateLoadStatus(state.lastUpdatedLabel ? `동기화됨 · ${state.lastUpdatedLabel}` : "실시간 연결");
+          updateLoadStatus(state.lastUpdatedLabel ? `Synced · ${state.lastUpdatedLabel}` : "Live");
           return;
         }
         state.signature = sig;
       }
       state.payload = normalizePayload(raw);
       state.lastUpdatedLabel = now;
-      updateLoadStatus(`갱신됨 · ${now}`);
+      updateLoadStatus(`Updated · ${now}`);
       Promise.resolve(renderAll()).finally(() => {
         if (!state.booted) {
           state.booted = true;
@@ -4051,12 +4055,12 @@
         }
       });
     } catch (error) {
-      updateLoadStatus("data.json 읽기 실패", "stale");
+      updateLoadStatus("Failed to read data.json", "stale");
       if (!state.payload) {
         const notice = $("notice");
         notice.hidden = false;
         notice.replaceChildren(
-          element("div", "notice-item", `data.json을 불러오지 못했습니다. ${asText(error?.message)}`)
+          element("div", "notice-item", `Could not load data.json. ${asText(error?.message)}`)
         );
       }
     } finally {
@@ -4257,7 +4261,7 @@
       state.booted = true;
       state.lastSyncedHash = window.location.hash;
     });
-    updateLoadStatus("정적 내보내기", "static");
+    updateLoadStatus("Static export", "static");
   } else {
     loadData();
     window.setInterval(loadData, REFRESH_MS);

@@ -728,7 +728,7 @@ class Project:
                 self.baseline = {"nodes": {}, "edges": {}, "errors": []}
                 self.base_key = None
                 revision_key = "pre-commit"
-                label = "첫 커밋 전"
+                label = "before first commit"
             else:
                 raise ValueError("--diff requires a Git repository")
 

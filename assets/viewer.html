@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Codeviz · 코드 구조 브라우저</title>
+  <title>Codeviz · Code Structure Browser</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./viewer.css">
 </head>
@@ -18,220 +18,220 @@
       </div>
       <div class="live-meta" aria-live="polite">
         <span class="live-dot" id="live-dot"></span>
-        <span id="load-status">data.json 대기 중</span>
+        <span id="load-status">Waiting for data.json</span>
       </div>
     </header>
 
-    <nav class="mode-tabs" aria-label="시각화 모드">
-      <button class="mode-tab" type="button" data-mode="graph" aria-selected="true">의존성 그래프 <span class="tab-count" id="graph-tab-count">—</span></button>
-      <button class="mode-tab" type="button" data-mode="treemap" aria-selected="false">크기 트리맵 <span class="tab-count" id="treemap-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="sequence" aria-selected="false">실행 시퀀스 <span class="tab-count" id="sequence-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="context" aria-selected="false">시스템 컨텍스트 <span class="tab-count" id="context-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="dataflow" aria-selected="false">데이터 흐름 <span class="tab-count" id="dataflow-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="domain" aria-selected="false">도메인 모델 <span class="tab-count" id="domain-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="state" aria-selected="false">상태 전이 <span class="tab-count" id="state-tab-count">0</span></button>
+    <nav class="mode-tabs" aria-label="Visualization mode">
+      <button class="mode-tab" type="button" data-mode="graph" aria-selected="true">Dependency graph <span class="tab-count" id="graph-tab-count">—</span></button>
+      <button class="mode-tab" type="button" data-mode="treemap" aria-selected="false">Size treemap <span class="tab-count" id="treemap-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="sequence" aria-selected="false">Execution sequence <span class="tab-count" id="sequence-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="context" aria-selected="false">System context <span class="tab-count" id="context-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="dataflow" aria-selected="false">Data flow <span class="tab-count" id="dataflow-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="domain" aria-selected="false">Domain model <span class="tab-count" id="domain-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="state" aria-selected="false">State machine <span class="tab-count" id="state-tab-count">0</span></button>
     </nav>
 
     <div id="notice" class="notice" aria-live="polite" hidden></div>
 
     <main class="workspace">
-      <section class="panel" id="graph-panel" aria-label="의존성 그래프">
+      <section class="panel" id="graph-panel" aria-label="Dependency graph">
         <div class="panel-toolbar graph-toolbar">
           <div class="search-wrap">
-            <label class="sr-only" for="search">모듈, 패키지, 심볼 검색</label>
-            <input id="search" type="search" placeholder="모듈, 패키지, 심볼 검색…" autocomplete="off" aria-expanded="false" aria-controls="search-results">
+            <label class="sr-only" for="search">Search modules, packages, symbols</label>
+            <input id="search" type="search" placeholder="Search modules, packages, symbols…" autocomplete="off" aria-expanded="false" aria-controls="search-results">
             <div id="search-results" class="search-dropdown" role="listbox" hidden></div>
           </div>
-          <div class="segmented" role="group" aria-label="계층 깊이">
-            <button type="button" class="seg-btn" data-depth="1">1단계</button>
-            <button type="button" class="seg-btn" data-depth="2">2단계</button>
-            <button type="button" class="seg-btn" data-depth="all">전체</button>
+          <div class="segmented" role="group" aria-label="Hierarchy depth">
+            <button type="button" class="seg-btn" data-depth="1">Depth 1</button>
+            <button type="button" class="seg-btn" data-depth="2">Depth 2</button>
+            <button type="button" class="seg-btn" data-depth="all">All</button>
           </div>
-          <button id="toggle-tests" class="chip-btn" type="button" aria-pressed="false">테스트 숨김</button>
-          <button id="toggle-typeonly" class="chip-btn" type="button" aria-pressed="false">TYPE_CHECKING 숨김</button>
-          <button id="toggle-cycles" class="chip-btn" type="button" aria-pressed="false">순환만</button>
-          <select id="status-filter" aria-label="변경 상태 필터" hidden>
-            <option value="all">모든 상태</option>
-            <option value="changed">변경만</option>
-            <option value="added">추가됨</option>
-            <option value="modified">수정됨</option>
-            <option value="removed">삭제됨</option>
+          <button id="toggle-tests" class="chip-btn" type="button" aria-pressed="false">Hide tests</button>
+          <button id="toggle-typeonly" class="chip-btn" type="button" aria-pressed="false">Hide TYPE_CHECKING</button>
+          <button id="toggle-cycles" class="chip-btn" type="button" aria-pressed="false">Cycles only</button>
+          <select id="status-filter" aria-label="Change status filter" hidden>
+            <option value="all">All statuses</option>
+            <option value="changed">Changed only</option>
+            <option value="added">Added</option>
+            <option value="modified">Modified</option>
+            <option value="removed">Removed</option>
           </select>
-          <button id="focus-toggle" class="chip-btn" type="button" aria-pressed="false">선택 주변만 <span class="key">F</span></button>
-          <select id="focus-direction" aria-label="주변 탐색 방향" hidden>
-            <option value="both">양방향</option>
-            <option value="upstream">호출자(Upstream)</option>
-            <option value="downstream">의존대상(Downstream)</option>
+          <button id="focus-toggle" class="chip-btn" type="button" aria-pressed="false">Focus on selection <span class="key">F</span></button>
+          <select id="focus-direction" aria-label="Focus direction" hidden>
+            <option value="both">Both directions</option>
+            <option value="upstream">Dependents (upstream)</option>
+            <option value="downstream">Dependencies (downstream)</option>
           </select>
-          <select id="focus-hops" aria-label="주변 탐색 깊이" hidden>
+          <select id="focus-hops" aria-label="Focus depth" hidden>
             <option value="1">1-hop</option>
-            <option value="reexport">1-hop (__init__ 통과)</option>
+            <option value="reexport">1-hop (through __init__)</option>
             <option value="2">2-hop</option>
           </select>
-          <span id="focus-anchor-pill" class="focus-anchor-pill" hidden><span id="focus-anchor-label"></span><button id="focus-anchor-clear" type="button" aria-label="초점 해제">✕</button></span>
-          <span class="toolbar-summary" id="graph-summary">대기 중</span>
+          <span id="focus-anchor-pill" class="focus-anchor-pill" hidden><span id="focus-anchor-label"></span><button id="focus-anchor-clear" type="button" aria-label="Clear focus">✕</button></span>
+          <span class="toolbar-summary" id="graph-summary">Waiting</span>
         </div>
         <div class="sub-toolbar" id="graph-drillbar" hidden>
-          <nav class="breadcrumb" id="graph-breadcrumb" aria-label="패키지 드릴다운 경로"></nav>
+          <nav class="breadcrumb" id="graph-breadcrumb" aria-label="Package drill-down path"></nav>
           <span class="drill-external-badge" id="graph-drill-external" hidden></span>
-          <button type="button" class="chip-btn drill-exit-btn" id="graph-drill-exit">전체 보기</button>
+          <button type="button" class="chip-btn drill-exit-btn" id="graph-drill-exit">Show all</button>
         </div>
         <div class="split-layout">
           <div class="stage" id="graph-stage">
-            <svg id="graph-svg" tabindex="0" role="application" aria-label="모듈 의존성 그래프"></svg>
+            <svg id="graph-svg" tabindex="0" role="application" aria-label="Module dependency graph"></svg>
             <div class="stage-empty" id="graph-empty" hidden>
-              <div class="empty-copy"><strong id="graph-empty-title">표시할 모듈이 없습니다.</strong><span id="graph-empty-desc">검색어나 필터를 완화하거나 테스트 숨김을 해제하세요.</span></div>
+              <div class="empty-copy"><strong id="graph-empty-title">No modules to show.</strong><span id="graph-empty-desc">Loosen the search or filters, or show tests.</span></div>
             </div>
             <div class="graph-scale-hint" id="graph-scale-hint" hidden>
               <span id="graph-scale-hint-text"></span>
-              <button type="button" id="graph-scale-hint-close" aria-label="안내 닫기">✕</button>
+              <button type="button" id="graph-scale-hint-close" aria-label="Dismiss hint">✕</button>
             </div>
-            <div class="graph-minimap" id="graph-minimap" aria-label="전체 그래프 미니맵" hidden>
+            <div class="graph-minimap" id="graph-minimap" aria-label="Graph minimap" hidden>
               <svg id="graph-minimap-svg"></svg>
             </div>
             <div class="zoom-controls" data-zoom-for="graph">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector" aria-label="선택한 항목 상세"><div class="inspector-inner" id="inspector"></div></aside>
+          <aside class="inspector" aria-label="Selected item details"><div class="inspector-inner" id="inspector"></div></aside>
         </div>
       </section>
 
-      <section class="panel" id="treemap-panel" aria-label="크기 트리맵" hidden>
+      <section class="panel" id="treemap-panel" aria-label="Size treemap" hidden>
         <div class="panel-toolbar">
-          <button id="treemap-up" class="chip-btn" type="button">상위 폴더</button>
-          <nav id="treemap-breadcrumb" class="breadcrumb" aria-label="트리맵 경로"></nav>
-          <button id="treemap-toggle-tests" class="chip-btn" type="button" aria-pressed="false">테스트 숨김</button>
-          <span class="toolbar-summary" id="treemap-summary">대기 중</span>
+          <button id="treemap-up" class="chip-btn" type="button">Up one folder</button>
+          <nav id="treemap-breadcrumb" class="breadcrumb" aria-label="Treemap path"></nav>
+          <button id="treemap-toggle-tests" class="chip-btn" type="button" aria-pressed="false">Hide tests</button>
+          <span class="toolbar-summary" id="treemap-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="treemap-stage">
-            <svg id="treemap-svg" tabindex="0" role="application" aria-label="모듈 크기 트리맵"></svg>
+            <svg id="treemap-svg" tabindex="0" role="application" aria-label="Module size treemap"></svg>
             <div id="treemap-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>표시할 모듈이 없습니다.</strong><span>Python 파일이 분석되면 크기 트리맵이 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No modules to show.</strong><span>The size treemap appears once Python files are analyzed.</span></div>
             </div>
           </div>
-          <aside class="inspector" aria-label="선택한 파일 또는 폴더 상세"><div class="inspector-inner" id="treemap-inspector"></div></aside>
+          <aside class="inspector" aria-label="Selected file or folder details"><div class="inspector-inner" id="treemap-inspector"></div></aside>
         </div>
       </section>
 
-      <section class="panel" id="sequence-panel" aria-label="실행 시퀀스" hidden>
+      <section class="panel" id="sequence-panel" aria-label="Execution sequence" hidden>
         <div class="panel-toolbar">
-          <label id="sequence-select-label" for="sequence-select">흐름 선택</label>
-          <select id="sequence-select" class="view-select" aria-label="실행 시퀀스 선택"></select>
+          <label id="sequence-select-label" for="sequence-select">Flow</label>
+          <select id="sequence-select" class="view-select" aria-label="Select execution sequence"></select>
           <span id="sequence-single-title" class="view-single-title" hidden></span>
-          <span class="toolbar-summary" id="sequence-summary">대기 중</span>
+          <span class="toolbar-summary" id="sequence-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="sequence-stage">
-            <svg id="sequence-svg" tabindex="0" role="application" aria-label="실행 시퀀스 다이어그램"></svg>
+            <svg id="sequence-svg" tabindex="0" role="application" aria-label="Execution sequence diagram"></svg>
             <div id="sequence-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>실행 시퀀스가 없습니다.</strong><span><code>--refresh sequence</code>로 생성하면 여기에 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No execution sequences yet.</strong><span>Create one with <code>--refresh sequence</code> to show it here.</span></div>
             </div>
             <div class="zoom-controls" data-zoom-for="sequence">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector sequence-side" aria-label="시퀀스 단계 및 상세">
+          <aside class="inspector sequence-side" aria-label="Sequence steps and details">
             <div class="sequence-detail" id="sequence-detail"></div>
             <div class="step-list" id="step-list"></div>
           </aside>
         </div>
       </section>
 
-      <section class="panel" id="context-panel" aria-label="시스템 컨텍스트" hidden>
+      <section class="panel" id="context-panel" aria-label="System context" hidden>
         <div class="panel-toolbar">
-          <label id="context-select-label" for="context-select">다이어그램</label>
-          <select id="context-select" class="view-select" aria-label="시스템 컨텍스트 선택"></select>
+          <label id="context-select-label" for="context-select">Diagram</label>
+          <select id="context-select" class="view-select" aria-label="Select system context"></select>
           <span id="context-single-title" class="view-single-title" hidden></span>
-          <span class="toolbar-summary" id="context-summary">대기 중</span>
+          <span class="toolbar-summary" id="context-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="context-stage">
-            <svg id="context-svg" tabindex="0" role="application" aria-label="C4 시스템 컨텍스트 다이어그램"></svg>
+            <svg id="context-svg" tabindex="0" role="application" aria-label="C4 system context diagram"></svg>
             <div id="context-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>시스템 컨텍스트가 없습니다.</strong><span><code>--refresh context</code>로 생성하면 여기에 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No system context diagrams yet.</strong><span>Create one with <code>--refresh context</code> to show it here.</span></div>
             </div>
             <div class="zoom-controls" data-zoom-for="context">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector" aria-label="컨텍스트 항목 상세"><div class="inspector-inner" id="context-inspector"></div></aside>
+          <aside class="inspector" aria-label="Context item details"><div class="inspector-inner" id="context-inspector"></div></aside>
         </div>
       </section>
 
-      <section class="panel" id="dataflow-panel" aria-label="데이터 흐름" hidden>
+      <section class="panel" id="dataflow-panel" aria-label="Data flow" hidden>
         <div class="panel-toolbar">
-          <label id="dataflow-select-label" for="dataflow-select">다이어그램</label>
-          <select id="dataflow-select" class="view-select" aria-label="데이터 흐름 선택"></select>
+          <label id="dataflow-select-label" for="dataflow-select">Diagram</label>
+          <select id="dataflow-select" class="view-select" aria-label="Select data flow"></select>
           <span id="dataflow-single-title" class="view-single-title" hidden></span>
-          <span class="toolbar-summary" id="dataflow-summary">대기 중</span>
+          <span class="toolbar-summary" id="dataflow-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="dataflow-stage">
-            <svg id="dataflow-svg" tabindex="0" role="application" aria-label="데이터 흐름 다이어그램"></svg>
+            <svg id="dataflow-svg" tabindex="0" role="application" aria-label="Data flow diagram"></svg>
             <div id="dataflow-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>데이터 흐름이 없습니다.</strong><span><code>--refresh dataflow</code>로 생성하면 여기에 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No data flow diagrams yet.</strong><span>Create one with <code>--refresh dataflow</code> to show it here.</span></div>
             </div>
             <div class="zoom-controls" data-zoom-for="dataflow">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector" aria-label="데이터 흐름 항목 상세"><div class="inspector-inner" id="dataflow-inspector"></div></aside>
+          <aside class="inspector" aria-label="Data flow item details"><div class="inspector-inner" id="dataflow-inspector"></div></aside>
         </div>
       </section>
 
-      <section class="panel" id="domain-panel" aria-label="도메인 모델" hidden>
+      <section class="panel" id="domain-panel" aria-label="Domain model" hidden>
         <div class="panel-toolbar">
-          <label id="domain-select-label" for="domain-select">다이어그램</label>
-          <select id="domain-select" class="view-select" aria-label="도메인 모델 선택"></select>
+          <label id="domain-select-label" for="domain-select">Diagram</label>
+          <select id="domain-select" class="view-select" aria-label="Select domain model"></select>
           <span id="domain-single-title" class="view-single-title" hidden></span>
-          <span class="toolbar-summary" id="domain-summary">대기 중</span>
+          <span class="toolbar-summary" id="domain-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="domain-stage">
-            <svg id="domain-svg" tabindex="0" role="application" aria-label="도메인 모델 다이어그램"></svg>
+            <svg id="domain-svg" tabindex="0" role="application" aria-label="Domain model diagram"></svg>
             <div id="domain-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>도메인 모델이 없습니다.</strong><span><code>--refresh domain</code>로 생성하면 여기에 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No domain models yet.</strong><span>Create one with <code>--refresh domain</code> to show it here.</span></div>
             </div>
             <div class="zoom-controls" data-zoom-for="domain">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector" aria-label="도메인 모델 항목 상세"><div class="inspector-inner" id="domain-inspector"></div></aside>
+          <aside class="inspector" aria-label="Domain model item details"><div class="inspector-inner" id="domain-inspector"></div></aside>
         </div>
       </section>
 
-      <section class="panel" id="state-panel" aria-label="상태 전이" hidden>
+      <section class="panel" id="state-panel" aria-label="State machine" hidden>
         <div class="panel-toolbar">
-          <label id="state-select-label" for="state-select">다이어그램</label>
-          <select id="state-select" class="view-select" aria-label="상태 전이 선택"></select>
+          <label id="state-select-label" for="state-select">Diagram</label>
+          <select id="state-select" class="view-select" aria-label="Select state machine"></select>
           <span id="state-single-title" class="view-single-title" hidden></span>
-          <span class="toolbar-summary" id="state-summary">대기 중</span>
+          <span class="toolbar-summary" id="state-summary">Waiting</span>
         </div>
         <div class="split-layout">
           <div class="stage" id="state-stage">
-            <svg id="state-svg" tabindex="0" role="application" aria-label="상태 전이 다이어그램"></svg>
+            <svg id="state-svg" tabindex="0" role="application" aria-label="State machine diagram"></svg>
             <div id="state-empty" class="stage-empty" hidden>
-              <div class="empty-copy"><strong>상태 전이가 없습니다.</strong><span><code>--refresh state</code>로 생성하면 여기에 표시됩니다.</span></div>
+              <div class="empty-copy"><strong>No state machines yet.</strong><span>Create one with <code>--refresh state</code> to show it here.</span></div>
             </div>
             <div class="zoom-controls" data-zoom-for="state">
-              <button type="button" class="zoom-btn" data-zoom="out" aria-label="축소">−</button>
-              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="전체 맞춤 (0)">Fit</button>
-              <button type="button" class="zoom-btn" data-zoom="in" aria-label="확대">+</button>
+              <button type="button" class="zoom-btn" data-zoom="out" aria-label="Zoom out">−</button>
+              <button type="button" class="zoom-btn zoom-fit" data-zoom="fit" title="Fit to view (0)">Fit</button>
+              <button type="button" class="zoom-btn" data-zoom="in" aria-label="Zoom in">+</button>
             </div>
           </div>
-          <aside class="inspector" aria-label="상태 전이 항목 상세"><div class="inspector-inner" id="state-inspector"></div></aside>
+          <aside class="inspector" aria-label="State machine item details"><div class="inspector-inner" id="state-inspector"></div></aside>
         </div>
       </section>
     </main>

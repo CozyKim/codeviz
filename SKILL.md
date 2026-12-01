@@ -1,77 +1,77 @@
 ---
 name: codeviz
-description: Python 프로젝트의 모듈 의존 그래프, 트리맵, 시퀀스, C4 시스템 컨텍스트, 데이터 흐름(DFD), 도메인 모델, 상태 머신 다이어그램을 초기화(`codeviz init`)하고 로컬 브라우저로 보여준다. 코드 변경 비교, docstring 확인, 시스템 경계 파악, 코드 근거가 있는 다이어그램 생성·갱신에 사용한다.
+description: Initialize (`codeviz init`) and show in a local browser a Python project's module dependency graph, treemap, execution sequences, C4 system context, data flow (DFD), domain model, and state machine diagrams. Also exports everything as one self-contained offline HTML file. Use it to compare code changes, read docstrings, find system boundaries, and create or update code-backed diagrams.
 ---
 
 # codeviz
 
-`<root>`에는 분석할 프로젝트 경로를, `<skill-dir>`에는 이 파일이 있는 디렉터리 경로를 넣는다. 명령은 Python 3.10 이상에서 실행한다. 아키텍처와 상세 계약은 [references/design.md](references/design.md)를 참고한다.
+Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with the directory that contains this file. Run the commands with Python 3.10 or later. For the architecture and detailed contracts, see [references/design.md](references/design.md).
 
-## 실행 모드
+## Run modes
 
-- **뷰어 실행**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--port <N>] [--no-open]`
-  - CLI가 출력한 loopback URL을 사용자에게 보고하고, 브라우저를 열었다면 세션을 유지한다.
-- **단일 HTML 내보내기**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--diff [--base <rev>]] --export <out.html>`
-  - 서버 없이 오프라인으로 열 수 있는 standalone HTML 파일을 생성한다.
-- **초기화 (`init`)**: `python3 <skill-dir>/scripts/codeviz.py init --project <root>`
-  - 정적 분석(`current.json` 갱신)과 `moduleCount`, `edgeCount`, `packageSummary`, `viewCounts`, `missingViewTypes` JSON을 출력한다.
-- **경량 조회 (`inspect`)**: `python3 <skill-dir>/scripts/codeviz.py inspect --project <root> [--path <dir>] [--symbols] [--limit 100]`
-  - `current.json` 전체를 읽지 않고 패키지 요약, 파일 목록, 심볼명·줄 번호를 조회한다.
-- **변경 비교 (`--diff`)**: `--diff`는 기본적으로 `HEAD`와 working tree를 비교한다. merge commit이면 `--diff --base HEAD^1`, fast-forward 병합은 병합 직전 커밋을 `--base`에 지정한다.
-- **해석 뷰 작성·갱신 (`--refresh`)**: `python3 <skill-dir>/scripts/codeviz.py --project <root> --refresh <TYPE> [--input <candidate|->]`. `<TYPE>`은 `sequence`, `context`, `dataflow`, `domain`, `state` 중 하나다. `--input -`로 표준입력(stdin) 파이프 전달도 가능하다.
+- **Viewer**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--port <N>] [--no-open]`
+  - Report the loopback URL that the CLI prints to the user. If a browser was opened, keep the session running.
+- **Single HTML export**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--diff [--base <rev>]] --export <out.html>`
+  - Writes one standalone HTML file that opens offline, with no server.
+- **Initialize (`init`)**: `python3 <skill-dir>/scripts/codeviz.py init --project <root>`
+  - Runs the static analysis (updates `current.json`) and prints JSON with `moduleCount`, `edgeCount`, `packageSummary`, `viewCounts`, and `missingViewTypes`.
+- **Lightweight lookup (`inspect`)**: `python3 <skill-dir>/scripts/codeviz.py inspect --project <root> [--path <dir>] [--symbols] [--limit 100]`
+  - Lists the package summary, files, and symbol names with line numbers without reading all of `current.json`.
+- **Compare changes (`--diff`)**: by default, `--diff` compares `HEAD` with the working tree. For a merge commit, use `--diff --base HEAD^1`. For a fast-forward merge, pass the commit just before the merge as `--base`.
+- **Create or update an interpreted view (`--refresh`)**: `python3 <skill-dir>/scripts/codeviz.py --project <root> --refresh <TYPE> [--input <candidate|->]`. `<TYPE>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Use `--input -` to pipe the candidate through standard input.
 
-## 정적 다이어그램 (`#graph`, `#treemap`)
+## Static diagrams (`#graph`, `#treemap`)
 
-- 모듈 의존 그래프(`#graph`)와 트리맵(`#treemap`)은 정적 분석으로 자동 생성된다.
-- `#graph`는 큰 코드베이스에서 패키지 단위로 자동 묶기·테스트 숨김(`tests/`)·가중치 집계 간선을 기본 제공하며, 패키지 카드 더블클릭 또는 `+`/`-`로 제자리 펼치기, 브레드크럼 드릴다운, `TYPE_CHECKING` 숨김, 순환 의존(`순환만`) 필터를 지원한다.
-- `#treemap`의 면적은 `.py` 파일의 원본 바이트 크기 기준이며 `--diff` 시 삭제된 파일도 표시한다.
+- The module dependency graph (`#graph`) and the treemap (`#treemap`) come from static analysis automatically.
+- On large codebases, `#graph` starts with modules grouped by package, tests (`tests/`) hidden, and weighted aggregate edges. Double-click a package card or use `+`/`-` to expand it in place. It also supports breadcrumb drill-down, hiding `TYPE_CHECKING` imports, and a dependency cycle filter (`Cycles only`).
+- In `#treemap`, area is the raw byte size of each `.py` file. With `--diff`, deleted files also appear.
 
-## `codeviz init` 초기화 절차
+## `codeviz init` procedure
 
-사용자가 `codeviz init`을 요청(최초 실행 및 재실행 포함)하면 다음 순서로 진행한다.
+When the user asks for `codeviz init` (first run or a rerun), follow these steps in order.
 
-1. `python3 <skill-dir>/scripts/codeviz.py init --project <root>`를 실행한다.
-2. `missingViewTypes`는 아직 파일이 0개인 유형을 알리는 최소 점검표일 뿐, 유형당 1개 상한이 아니다. 먼저 `inspect` 커맨드와 프로젝트 문서·소스를 읽어 진입점, 데이터 파이프라인, 도메인 경계, 상태 머신을 파악한다.
-3. 재-`init` 시 이미 저장된 뷰는 `stale` 상태여도 덮어쓰지 않는다. 기존 뷰는 명시적 갱신 요청 시에만 같은 이름으로 갱신한다.
-4. 프로젝트에 해당 구조나 근거가 없는 유형(또는 단순 보조 스크립트 수준)은 임의로 만들지 않고 건너뛴다.
-5. 근거가 확인된 유형은 아래 분리 기준에 따라 서로 다른 구조적 축마다 별도 `<name>.json` 후보를 작성해 `--refresh <TYPE> --input -` (또는 파일 경로)로 검증·저장한다.
-6. 누락 유형 처리를 마친 뒤 `init`을 재실행하고 생성된 뷰 목록·미생성 사유를 보고하며, 요청에 맞게 뷰어를 연다.
+1. Run `python3 <skill-dir>/scripts/codeviz.py init --project <root>`.
+2. `missingViewTypes` is only a minimum checklist of types that have zero files yet. It is not a limit of one file per type. First, use the `inspect` command and read the project docs and source to find the entry points, data pipelines, domain boundaries, and state machines.
+3. On a rerun of `init`, do not overwrite views that already exist, even when they are `stale`. Update an existing view under the same name only when the user explicitly asks for it.
+4. Skip a type when the project has no matching structure or evidence (or is only a small helper script). Do not invent one.
+5. For each type with confirmed evidence, write a separate `<name>.json` candidate for each distinct structural axis (see the split rules below). Validate and save each one with `--refresh <TYPE> --input -` (or a file path).
+6. After you handle the missing types, rerun `init`. Report the list of generated views and the reason for each type you skipped, then open the viewer as the request requires.
 
-## 다이어그램 분리 기준
+## Diagram split rules
 
-개수는 프로젝트 특성에 맞게 자율로 정하되, 서로 다른 축을 한 다이어그램에 우겨 넣지 않고 아래 단위로 분리한다.
+Choose the number of diagrams to fit the project. Do not force different axes into one diagram. Split them by these units:
 
-- **실행 시퀀스 (`sequence`)**: 독립된 진입점 또는 핵심 유스케이스 단위로 분리한다(예: 온라인 조회, 쓰기·인덱싱, 배치 처리, 오류·복구 흐름).
-- **C4 시스템 컨텍스트 (`context`)**: 독립 배포·운영 경계 단위로 분리한다. 단일 시스템이면 하나로 표현하고, 외부 행위자와 경계가 뚜렷이 다른 배포 단위가 공존할 때만 나눈다.
-- **데이터 흐름 (`dataflow`)**: 소스와 저장소 조합이 다른 독립 데이터 파이프라인 단위로 분리한다(예: 수집·적재, 실시간 검색, 배치 집계·정리).
-- **도메인 모델 (`domain`)**: 개념과 관계가 응집된 바운디드 컨텍스트 또는 핵심 애그리게이트 축 단위로 분리한다.
-- **상태 전이 (`state`)**: 독립된 수명주기와 전이 규칙을 가진 엔티티·작업 단위로 분리한다.
+- **Execution sequence (`sequence`)**: one per independent entry point or core use case (for example: online lookup, write and indexing, batch processing, error and recovery flow).
+- **C4 system context (`context`)**: one per independent deployment or operational boundary. A single system gets one diagram. Split only when deployment units with clearly different external actors and boundaries coexist.
+- **Data flow (`dataflow`)**: one per independent data pipeline with a different combination of sources and stores (for example: ingestion and loading, real-time search, batch aggregation and cleanup).
+- **Domain model (`domain`)**: one per bounded context or core aggregate whose concepts and relationships belong together.
+- **State machine (`state`)**: one per entity or job that has its own lifecycle and transition rules.
 
-## 근거(Evidence) 공통 형식
+## Common evidence format
 
-해석 다이어그램의 모든 단계·노드·관계에는 아래 근거 필드를 넣는다.
+Every step, node, and relationship in an interpreted diagram carries these evidence fields:
 
-- `path`: 프로젝트 루트 기준 파일 경로 (`.py`뿐 아니라 `README.md`, `pyproject.toml`, `.yaml`, `.sql` 등 저장소 내 일반 파일도 허용)
-- `symbol`: Python 심볼의 qualified name (모듈 전체 또는 비-Python 파일이면 `""` 또는 생략)
-- `hash`: **선택 필드**. 생략하면 CLI가 `current.json` 또는 파일에서 현재 해시·`line`·`doc`을 자동 검증 후 채운다. 특정 시점 해시를 엄격 검증하려면 명시할 수 있다.
+- `path`: file path from the project root. Any file in the repository is allowed, not only `.py` (for example `README.md`, `pyproject.toml`, `.yaml`, `.sql`).
+- `symbol`: qualified name of a Python symbol. Use `""` or omit it for a whole module or a non-Python file.
+- `hash`: **optional**. If you omit it, the CLI checks the current hash, `line`, and `doc` against `current.json` or the file and fills them in. Set it only to strictly verify a hash from a specific point in time.
 
-이후 소스나 파일이 바뀌면 뷰어에서 `stale`(`modified` 또는 `missing`) 상태로 표시된다.
+When the source or file changes later, the viewer marks the item as `stale` (`modified` or `missing`).
 
-## 해석 뷰 후보 JSON 스키마
+## Candidate JSON schemas for interpreted views
 
-### 1. 시퀀스 (`sequence` → `.codeviz/views/sequences/<name>.json`, `#sequence`)
+### 1. Sequence (`sequence` → `.codeviz/views/sequences/<name>.json`, `#sequence`)
 
-진입점부터 실제 호출을 따라가며 작성한다. 분기 경로는 제목이나 메시지에 조건을 명시한다.
+Start at the entry point and follow the real calls. For a branch, state its condition in the title or the message.
 
 ```json
 {
   "name": "lowercase-kebab-slug",
-  "title": "제목",
+  "title": "Title",
   "steps": [
     {
-      "source": "참여자 A",
-      "target": "참여자 B",
-      "label": "호출 메시지",
+      "source": "Participant A",
+      "target": "Participant B",
+      "label": "Call message",
       "path": "src/app/service.py",
       "symbol": "place_order"
     }
@@ -79,46 +79,46 @@ description: Python 프로젝트의 모듈 의존 그래프, 트리맵, 시퀀�
 }
 ```
 
-### 2. C4 시스템 컨텍스트 (`context` → `.codeviz/views/contexts/<name>.json`, `#context`)
+### 2. C4 system context (`context` → `.codeviz/views/contexts/<name>.json`, `#context`)
 
-중심 시스템(`system`) 노드 ID와 직접 상호작용하는 `person`·외부 `system`을 정의한다.
+Define the node ID of the central system (`system`) and the `person` and external `system` nodes that interact with it directly.
 
 ```json
 {
   "name": "ordering-context",
-  "title": "주문 시스템",
+  "title": "Ordering system",
   "system": "ordering",
   "nodes": [
-    {"id":"ordering","kind":"system","label":"주문 서비스","description":"주문을 접수한다.","path":"app.py","symbol":"create_app"},
-    {"id":"customer","kind":"person","label":"구매 고객","description":"상품을 주문한다.","path":"README.md"}
+    {"id":"ordering","kind":"system","label":"Ordering service","description":"Accepts orders.","path":"app.py","symbol":"create_app"},
+    {"id":"customer","kind":"person","label":"Customer","description":"Orders products.","path":"README.md"}
   ],
   "relationships": [
-    {"source":"customer","target":"ordering","label":"상품 주문을 제출한다","path":"checkout.py","symbol":"place_order"}
+    {"source":"customer","target":"ordering","label":"Submits a product order","path":"checkout.py","symbol":"place_order"}
   ]
 }
 ```
 
-### 3. 데이터 흐름 · 도메인 모델 · 상태 전이 (`dataflow`, `domain`, `state`)
+### 3. Data flow, domain model, state machine (`dataflow`, `domain`, `state`)
 
-`system` 필드 없이 공통 `nodes`·`relationships` 형태를 사용한다.
+These use the common `nodes` and `relationships` shape, without the `system` field.
 
 ```json
 {
   "name": "lowercase-kebab-slug",
-  "title": "제목",
+  "title": "Title",
   "nodes": [
-    {"id": "node-id", "kind": "<유형별 kind>", "label": "이름", "description": "설명", "path": "src/mod.py", "symbol": "MyClass"}
+    {"id": "node-id", "kind": "<kind for the type>", "label": "Name", "description": "Description", "path": "src/mod.py", "symbol": "MyClass"}
   ],
   "relationships": [
-    {"source": "src-id", "target": "dst-id", "label": "관계 설명", "path": "src/mod.py", "symbol": "MyClass.run"}
+    {"source": "src-id", "target": "dst-id", "label": "Relationship", "path": "src/mod.py", "symbol": "MyClass.run"}
   ]
 }
 ```
 
-- **`dataflow`** (`.codeviz/views/dataflows/<name>.json`, `#dataflow`): `kind`는 `external` | `process` | `store`, 관계 `label`은 오가는 데이터 이름.
-- **`domain`** (`.codeviz/views/domains/<name>.json`, `#domain`): `kind`는 `entity` | `value`, 노드 선택 필드 `attributes` (문자열 배열), 관계 선택 필드 `sourceCardinality`·`targetCardinality` (확인된 경우만 기재).
-- **`state`** (`.codeviz/views/states/<name>.json`, `#state`): `kind`는 `initial` | `state` | `final`, 관계 `label`은 `event [guard]` 형식, 자기 전이 허용.
+- **`dataflow`** (`.codeviz/views/dataflows/<name>.json`, `#dataflow`): `kind` is `external` | `process` | `store`. The relationship `label` is the name of the data that moves.
+- **`domain`** (`.codeviz/views/domains/<name>.json`, `#domain`): `kind` is `entity` | `value`. Optional node field `attributes` (array of strings). Optional relationship fields `sourceCardinality` and `targetCardinality` (only when confirmed).
+- **`state`** (`.codeviz/views/states/<name>.json`, `#state`): `kind` is `initial` | `state` | `final`. The relationship `label` uses the `event [guard]` form. Self-transitions are allowed.
 
-## 보고 기준
+## What to report
 
-실행 모드와 `--base` 기준, 생성된 URL(및 fragment) 또는 `--export` 경로, `viewErrors`·`stale` 여부, `init` 재실행 결과와 미생성 사유를 함께 보고한다.
+Report the run mode, the `--base` revision, the generated URL (and fragment) or the `--export` path, any `viewErrors` or `stale` items, the result of the `init` rerun, and the reason for each view that was not generated.
