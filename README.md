@@ -37,6 +37,8 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 
 Packages start collapsed on large projects, with weighted aggregate edges. Expand a package in place, drill into it, hide tests or `TYPE_CHECKING` imports, show only import cycles, or focus on one module's dependencies and dependents.
 
+Click an edge to list the imports behind it. Click a module path there to jump to that module in the graph. Click an imported class or function to read its source in a popup. A name that a package re-exports opens where it is defined.
+
 ### Size treemap
 
 Area is the byte size of each `.py` file. Select a file to read its module docstring or jump to it in the graph.

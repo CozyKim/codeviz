@@ -31,6 +31,7 @@ Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with
 
 - The module dependency graph (`#graph`) and the treemap (`#treemap`) come from static analysis automatically.
 - On large codebases, `#graph` starts with modules grouped by package, tests (`tests/`) hidden, and weighted aggregate edges. Double-click a package card or use `+`/`-` to expand it in place. It also supports breadcrumb drill-down, hiding `TYPE_CHECKING` imports, and a dependency cycle filter (`Cycles only`).
+- The edge inspector in `#graph` lists the imports behind an edge. Each module path selects that module in the graph. Each imported class or function opens its source popup, or its diff popup when it changed. A name that a package re-exports (an explicit import or `*`) opens in the module that defines it. Constants and names from outside the project stay plain text.
 - In `#treemap`, area is the raw byte size of each `.py` file. With `--diff`, deleted files also appear.
 
 ## `codeviz init` procedure

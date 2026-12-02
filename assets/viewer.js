@@ -2618,10 +2618,84 @@
     return element("span", `symbol-kind kind-${kind.replace(/^async /, "")}`, kind);
   }
 
+  // What clicking symbol `name` of module `node` shows in the popup: its change when the compared
+  // module changed it, otherwise its current source, which only a served viewer can fetch. Null when
+  // there is nothing to show, such as an unchanged symbol in an export.
+  function symbolPopup(node, name) {
+    const changes = state.model.compare ? asRecord(node.diff?.symbols) : {};
+    if ((asRecord(changes[name]).status || "same") !== "same") {
+      return { hint: "Show the change in a popup", open: () => openSymbolDiff(node, name) };
+    }
+    if (!state.isStatic && Object.hasOwn(asRecord(node.current?.symbols), name)) {
+      return { hint: "Show the source in a popup", open: () => openSymbolSource(node, name) };
+    }
+    return null;
+  }
+
+  // The module that defines `name` as a class or function, looked up from module `path` and then
+  // through that module's imports of the name, explicit or `*`, so a name a package re-exports leads
+  // to its definition. Null when no scanned module defines it, as for a constant or a name from
+  // outside the project.
+  function definingModule(path, name, seen = new Set()) {
+    const node = state.model.nodeByPath.get(path);
+    if (!node || seen.has(path)) return null;
+    seen.add(path);
+    if (Object.hasOwn(asRecord(node.current?.symbols), name) || Object.hasOwn(asRecord(node.base?.symbols), name)) {
+      return node;
+    }
+    for (const edge of state.model.outgoingByPath.get(path) || []) {
+      if (!edge.imports.includes(name) && !edge.imports.includes("*")) continue;
+      const found = definingModule(edge.target, name, seen);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // The names an import edge takes, as tags. A name that resolves to a class or function opens it in
+  // the popup; other names, such as constants or names from outside the project, stay plain. Past
+  // `limit` names, a button shows the rest.
+  function renderImportNames(edge, limit = Infinity) {
+    const tags = element("div", "import-tags");
+    const tagFor = (name) => {
+      const node = definingModule(edge.target, name);
+      const popup = node && symbolPopup(node, name);
+      if (!popup) return element("span", "import-tag", name);
+      const tag = element("button", "import-tag", name);
+      tag.type = "button";
+      tag.title = node.path === edge.target ? popup.hint : `${popup.hint} (defined in ${node.path})`;
+      tag.addEventListener("click", popup.open);
+      return tag;
+    };
+    const draw = (count) => {
+      tags.replaceChildren(...edge.imports.slice(0, count).map(tagFor));
+      if (edge.imports.length > count) {
+        const more = element("button", "import-tag import-more", `+${edge.imports.length - count} more`);
+        more.type = "button";
+        more.addEventListener("click", () => draw(edge.imports.length));
+        tags.appendChild(more);
+      }
+    };
+    draw(limit);
+    return tags;
+  }
+
+  // The two modules of an import edge, each a button that selects its module in the graph.
+  function renderEdgeEnds(edge, className) {
+    const wrap = element("div", className);
+    const end = (path) => {
+      const btn = element("button", "edge-end", path);
+      btn.type = "button";
+      btn.title = `Select ${path} in the graph`;
+      btn.addEventListener("click", () => selectGraphModule(path));
+      return btn;
+    };
+    wrap.append(end(edge.source), element("span", "arrow", "→"), end(edge.target));
+    return wrap;
+  }
+
   // Lists the symbols of `node`. When the module has change data, the list holds both sides' symbols,
-  // and changed ones float above unchanged ones and open their change in the popup. An unchanged
-  // symbol opens its current source, which only a served viewer can fetch; an export has no source
-  // for it, so its row stays plain.
+  // and changed ones float above unchanged ones. A row opens what `symbolPopup` finds for it and stays
+  // plain when that is nothing.
   function renderSymbolList(title, node, highlightQuery = "") {
     const wrap = element("div", "compare-side");
     const diff = state.model.compare ? node.diff : null;
@@ -2671,15 +2745,16 @@
         const info = asRecord(syms[name]);
         const status = statusOf(name);
         const changed = status !== "same";
-        const clickable = changed || (!state.isStatic && name in current);
+        const popup = symbolPopup(node, name);
+        const clickable = Boolean(popup);
         const row = element(
           clickable ? "button" : "div",
           `symbol-row${changed ? ` is-${status}` : ""}${isMatch(name) ? " is-match" : ""}`
         );
         if (clickable) {
           row.type = "button";
-          row.title = changed ? "Show the change in a popup" : "Show the source in a popup";
-          row.addEventListener("click", () => (changed ? openSymbolDiff(node, name) : openSymbolSource(node, name)));
+          row.title = popup.hint;
+          row.addEventListener("click", popup.open);
         }
         // A <button> may hold phrasing content only, so clickable rows nest spans.
         const left = element(clickable ? "span" : "div", clickable ? "symbol-main" : "");
@@ -2713,11 +2788,10 @@
     return wrap;
   }
 
-  function renderFileDepSection(label, edges, direction, sceneData) {
+  function renderFileDepSection(label, edges, direction) {
     const wrap = element("div", "compare-side");
     wrap.appendChild(element("span", "detail-label", `${label} (${edges.length})`));
     const list = element("div", "dep-list");
-    const gs = state.graph;
     const drawRows = (limit) => {
       list.replaceChildren();
       if (!edges.length) {
@@ -2746,16 +2820,7 @@
           const suffix = edge.imports.length > 4 ? ` +${edge.imports.length - 4} more` : "";
           mainBtn.appendChild(element("span", "dep-imports", `import ${shown}${suffix}`));
         }
-        mainBtn.addEventListener("click", () => {
-          const leafKey = `file:${otherPath}`;
-          if (gs.focusOnly && sceneData?.leafById.has(leafKey)) {
-            gs.selected = { type: "node", key: leafKey };
-            updateGraphSelectionClasses();
-            renderGraphInspector();
-            return;
-          }
-          revealGraphModule(otherPath, { preserveFocusAnchor: gs.focusOnly });
-        });
+        mainBtn.addEventListener("click", () => selectGraphModule(otherPath));
 
         const focusBtn = element("button", "dep-focus-btn", "◎");
         focusBtn.type = "button";
@@ -2881,8 +2946,8 @@
         box.appendChild(element("div", "inspector-rule"));
         const depWrap = element("div", "compare-grid");
         depWrap.append(
-          renderFileDepSection("Dependencies", downstream, "downstream", sd),
-          renderFileDepSection("Dependents", upstream, "upstream", sd)
+          renderFileDepSection("Dependencies", downstream, "downstream"),
+          renderFileDepSection("Dependents", upstream, "upstream")
         );
         box.appendChild(depWrap);
 
@@ -2916,18 +2981,12 @@
 
       if (bundle.weight === 1) {
         const edge = bundle.items[0];
-        const summary = element("div", "edge-summary");
-        summary.append(element("span", "", edge.source), element("span", "arrow", "→"), element("span", "", edge.target));
-        box.appendChild(summary);
+        box.appendChild(renderEdgeEnds(edge, "edge-summary"));
         box.appendChild(element("div", "inspector-path", edge.line ? `source line ${edge.line}` : "line unknown"));
-        if (edge.imports?.length) {
+        if (edge.imports.length) {
           box.appendChild(element("div", "inspector-rule"));
           box.appendChild(element("div", "detail-label", `Imported symbols (${edge.imports.length})`));
-          const tags = element("div", "import-tags");
-          for (const symName of edge.imports) {
-            tags.appendChild(element("span", "import-tag", symName));
-          }
-          box.appendChild(tags);
+          box.appendChild(renderImportNames(edge));
         }
 
         box.appendChild(element("div", "inspector-rule"));
@@ -2939,12 +2998,8 @@
         for (const e of bundle.items.slice(0, 60)) {
           const row = element("div", "bundle-row");
           const leftWrap = element("div");
-          leftWrap.appendChild(element("div", "bundle-path", `${e.source} → ${e.target}`));
-          if (e.imports?.length) {
-            const shown = e.imports.slice(0, 6).join(", ");
-            const suffix = e.imports.length > 6 ? ` +${e.imports.length - 6} more` : "";
-            leftWrap.appendChild(element("div", "bundle-imports", `from … import ${shown}${suffix}`));
-          }
+          leftWrap.appendChild(renderEdgeEnds(e, "bundle-path"));
+          if (e.imports.length) leftWrap.appendChild(renderImportNames(e, 6));
           const rightText = `${e.line ? `L${e.line}` : ""}${e.typeOnly ? " · TC" : ""}${state.model.compare && e.status !== "same" ? ` · ${statusLabel(e.status)}` : ""}`;
           row.append(leftWrap, element("span", "symbol-line", rightText));
           list.appendChild(row);
@@ -3440,6 +3495,20 @@
       gs.focusAnchor = null;
     }
     return renderGraph(false, item.key);
+  }
+
+  // Selects module `modulePath` in the graph. In focus mode a module already on screen is selected in
+  // place; any other module is revealed, and focus mode ends only when the module still stays hidden.
+  function selectGraphModule(modulePath) {
+    const gs = state.graph;
+    const leafKey = `file:${modulePath}`;
+    if (gs.focusOnly && gs.layout?.sceneData?.leafById.has(leafKey)) {
+      gs.selected = { type: "node", key: leafKey };
+      updateGraphSelectionClasses();
+      renderGraphInspector();
+      return;
+    }
+    revealGraphModule(modulePath, { preserveFocusAnchor: gs.focusOnly });
   }
 
   function jumpToGraphModule(modulePath) {
