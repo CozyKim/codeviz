@@ -238,6 +238,33 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </div>
 
+  <dialog id="diff-dialog" class="diff-dialog" aria-labelledby="diff-dialog-title">
+    <div class="diff-dialog-head">
+      <div>
+        <h3 id="diff-dialog-title" class="diff-dialog-title"></h3>
+        <div id="diff-dialog-path" class="diff-dialog-path"></div>
+      </div>
+      <button type="button" id="diff-dialog-close" class="dialog-close" aria-label="Close">✕</button>
+    </div>
+    <div class="diff-dialog-bar">
+      <div class="diff-dialog-info">
+        <div id="diff-dialog-tabs" class="segmented" role="tablist" aria-label="Diff content" hidden></div>
+        <div id="diff-dialog-meta" class="diff-dialog-meta"></div>
+      </div>
+      <div class="diff-dialog-controls">
+        <div class="segmented" role="group" aria-label="Diff range">
+          <button type="button" class="seg-btn" data-dialog-view="full" aria-pressed="true">Full</button>
+          <button type="button" class="seg-btn" data-dialog-view="hunks" aria-pressed="false">Hunks only</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Diff layout">
+          <button type="button" class="seg-btn" data-dialog-layout="inline" aria-pressed="true">inline</button>
+          <button type="button" class="seg-btn" data-dialog-layout="split" aria-pressed="false">split</button>
+        </div>
+      </div>
+    </div>
+    <div id="diff-dialog-body" class="diff-dialog-body"></div>
+  </dialog>
+
   <script src="./vendor/elk.bundled.js"></script>
   <script src="./viewer.js"></script>
 </body>

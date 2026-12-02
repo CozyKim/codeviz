@@ -92,6 +92,70 @@ class AnalysisEngineTests(unittest.TestCase):
             sym2 = g2["nodes"]["order.py"]["symbols"]["Order.status"]
             self.assertNotEqual(sym1["hash"], sym2["hash"])
 
+    def test_symbol_kind_follows_the_definition_and_its_enclosing_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "kinds.py").write_text(
+                '''import functools
+
+
+def top():
+    def inner():
+        pass
+    return inner
+
+
+async def fetch():
+    pass
+
+
+class Order:
+    class Line:
+        pass
+
+    def total(self):
+        pass
+
+    @staticmethod
+    def build():
+        pass
+
+    async def reload(self):
+        pass
+
+    @property
+    def status(self):
+        """Getter doc"""
+        return self._status
+
+    @status.setter
+    def status(self, value):
+        self._status = value
+
+    @functools.cached_property
+    def summary(self):
+        return ""
+''',
+                encoding="utf-8",
+            )
+            symbols = ae.analyze(root)["nodes"]["kinds.py"]["symbols"]
+            self.assertEqual(
+                {name: info["kind"] for name, info in symbols.items()},
+                {
+                    "top": "function",
+                    "top.inner": "function",
+                    "fetch": "async function",
+                    "Order": "class",
+                    "Order.Line": "class",
+                    "Order.total": "method",
+                    "Order.build": "method",
+                    "Order.reload": "async method",
+                    "Order.status": "property",
+                    "Order.summary": "property",
+                },
+            )
+            self.assertEqual(symbols["Order.status"]["doc"], "Getter doc")
+
     def test_single_line_indented_symbol_hash_excludes_trailing_comment(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -215,6 +279,102 @@ def Helper():
             self.assertEqual(item_doc, "Item model.\n\nIndented body line.")
             init_doc = graph["nodes"]["pkg/__init__.py"]["doc"]
             self.assertEqual(init_doc, "Package summary.\n\nIndented details.")
+
+    def test_symbol_lines_covers_decorators_nested_methods_and_property_pairs(self):
+        content = (
+            b"import functools\n"  # 1
+            b"\n"  # 2
+            b"@functools.cache\n"  # 3
+            b"def cached(x):\n"  # 4
+            b"    return x\n"  # 5
+            b"\n"  # 6
+            b"\n"  # 7
+            b"class Order:\n"  # 8
+            b"    @property\n"  # 9
+            b"    def status(self):\n"  # 10
+            b"        return self._status\n"  # 11
+            b"\n"  # 12
+            b"    @status.setter\n"  # 13
+            b"    def status(self, value):\n"  # 14
+            b"        self._status = value\n"  # 15
+            b"\n"  # 16
+            b"    def ship(self):\n"  # 17
+            b"        pass\n"  # 18
+        )
+        lines = ae.symbol_lines(content, "order.py")
+
+        self.assertEqual(
+            list(lines),
+            ["cached", "Order", "Order.status", "Order.ship"],
+        )
+        self.assertEqual(
+            lines["cached"],
+            [(3, "@functools.cache"), (4, "def cached(x):"), (5, "    return x")],
+        )
+        self.assertEqual(lines["Order"][0], (8, "class Order:"))
+        self.assertEqual(lines["Order"][-1], (18, "        pass"))
+        self.assertEqual(
+            lines["Order.status"],
+            [
+                (9, "    @property"),
+                (10, "    def status(self):"),
+                (11, "        return self._status"),
+                (13, "    @status.setter"),
+                (14, "    def status(self, value):"),
+                (15, "        self._status = value"),
+            ],
+        )
+        self.assertEqual(
+            lines["Order.ship"], [(17, "    def ship(self):"), (18, "        pass")]
+        )
+
+    def test_symbol_lines_numbers_follow_ast_not_form_feeds(self):
+        content = b"X = 1\n\x0c\ndef f():\n    return 1\n"
+        self.assertEqual(
+            ae.symbol_lines(content, "ff.py"),
+            {"f": [(3, "def f():"), (4, "    return 1")]},
+        )
+
+    def test_symbol_lines_rejects_unparsable_source(self):
+        with self.assertRaises(SyntaxError):
+            ae.symbol_lines(b"def broken(:\n", "bad.py")
+
+    def test_read_sources_reads_working_tree_and_git_blobs_below_repo_root(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve()
+            project = repo / "service"
+            project.mkdir()
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True)
+            (project / "a.py").write_text("VAL = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+            (project / "a.py").write_text("VAL = 2\n", encoding="utf-8")
+
+            wanted = ["a.py", "missing.py"]
+            self.assertEqual(ae.read_sources(project, None, wanted), {"a.py": b"VAL = 2\n"})
+            self.assertEqual(ae.read_sources(project, "HEAD", wanted), {"a.py": b"VAL = 1\n"})
+            self.assertEqual(ae.read_sources(project, "no-such-revision", wanted), {})
+            self.assertEqual(ae.read_sources(project, "HEAD", []), {})
+
+    def test_gitignore_modification_invalidates_ignored_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            (root / ".gitignore").write_text("ignored_pkg/\n", encoding="utf-8")
+            (root / "kept.py").write_text("X = 1\n", encoding="utf-8")
+            ignored_pkg = root / "ignored_pkg"
+            ignored_pkg.mkdir()
+            (ignored_pkg / "secret.py").write_text("Y = 2\n", encoding="utf-8")
+
+            g1 = ae.analyze(root)
+            self.assertIn("kept.py", g1["nodes"])
+            self.assertNotIn("ignored_pkg/secret.py", g1["nodes"])
+
+            (root / ".gitignore").write_text("", encoding="utf-8")
+            g2 = ae.analyze(root)
+            self.assertIn("ignored_pkg/secret.py", g2["nodes"])
 
 
 if __name__ == "__main__":

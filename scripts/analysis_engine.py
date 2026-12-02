@@ -15,7 +15,7 @@ import tokenize
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterator
+from typing import Iterable, Iterator
 
 _IGNORED_DIRECTORY_NAMES = frozenset(
     {
@@ -40,8 +40,14 @@ _IGNORED_DIRECTORY_NAMES = frozenset(
     }
 )
 _SOURCE_ROOT_NAMES = frozenset({"src", "lib", "app", "backend", "python"})
+_PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})
+_PROPERTY_DECORATOR_ATTRS = frozenset({"setter", "getter", "deleter", "cached_property"})
 _PARSE_CACHE: OrderedDict[str, "_ParsedSource"] = OrderedDict()
 _PARSE_CACHE_SIZE = 4_096
+_FILE_STAT_CACHE: OrderedDict[tuple[str, int, int, int], tuple[int, "_ParsedSource"]] = OrderedDict()
+_FILE_STAT_CACHE_SIZE = 8_192
+_IGNORED_CACHE: OrderedDict[str, tuple[tuple[tuple[str, int, int, int], ...], frozenset[str]]] = OrderedDict()
+_IGNORED_CACHE_SIZE = 128
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,7 @@ class _SourceFile:
 class _ParsedSource:
     doc: str
     source_hash: str
-    symbols: tuple[tuple[str, str, str, int], ...]
+    symbols: tuple[tuple[str, str, str, str, int], ...]
     imports: tuple[tuple[int, int, str | None, tuple[str, ...], bool], ...]
 
 
@@ -73,25 +79,47 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
         return _result({}, {}, [f"root is not a directory: {root}"])
     root = root.resolve()
 
-    sources = (
-        list(_working_source_files(root, errors))
-        if revision is None
-        else list(_revision_source_files(root, revision, errors))
-    )
     parsed: dict[str, _ParsedSource] = {}
-    for source_file in sources:
-        try:
-            parsed[source_file.relpath] = _parse_source(
-                source_file.content,
-                source_file.relpath,
-            )
-        except (SyntaxError, UnicodeError, ValueError) as error:
-            errors.append(_format_parse_error(source_file.relpath, error))
+    sizes_by_path: dict[str, int] = {}
+    if revision is None:
+        for relpath, path, stat_res in _working_entries(root, errors):
+            try:
+                if stat_res is None:
+                    stat_res = path.stat()
+                stat_key = (os.fspath(path), stat_res.st_ino, stat_res.st_mtime_ns, stat_res.st_size)
+                cached = _FILE_STAT_CACHE.get(stat_key)
+                if cached is not None:
+                    _FILE_STAT_CACHE.move_to_end(stat_key)
+                    sizes_by_path[relpath], parsed[relpath] = cached
+                    continue
+                content = path.read_bytes()
+            except OSError as error:
+                errors.append(f"{relpath}: cannot read source: {error}")
+                continue
+            try:
+                item = _parse_source(content, relpath)
+            except (SyntaxError, UnicodeError, ValueError) as error:
+                errors.append(_format_parse_error(relpath, error))
+                continue
+            size = len(content)
+            parsed[relpath] = item
+            sizes_by_path[relpath] = size
+            _FILE_STAT_CACHE[stat_key] = (size, item)
+            if len(_FILE_STAT_CACHE) > _FILE_STAT_CACHE_SIZE:
+                _FILE_STAT_CACHE.popitem(last=False)
+    else:
+        sources = list(_revision_source_files(root, revision, errors))
+        for source_file in sources:
+            try:
+                parsed[source_file.relpath] = _parse_source(
+                    source_file.content,
+                    source_file.relpath,
+                )
+                sizes_by_path[source_file.relpath] = len(source_file.content)
+            except (SyntaxError, UnicodeError, ValueError) as error:
+                errors.append(_format_parse_error(source_file.relpath, error))
 
     source_roots, paths_by_root, paths_by_name = _module_index(parsed)
-    sizes_by_path = {
-        source_file.relpath: len(source_file.content) for source_file in sources
-    }
     nodes: dict[str, dict[str, object]] = {}
     for relpath in sorted(parsed):
         item = parsed[relpath]
@@ -101,8 +129,8 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
             "sizeBytes": sizes_by_path[relpath],
             "isTest": _is_test_path(relpath),
             "symbols": {
-                name: {"doc": doc, "hash": source_hash, "line": line}
-                for name, doc, source_hash, line in item.symbols
+                name: {"kind": kind, "doc": doc, "hash": source_hash, "line": line}
+                for name, kind, doc, source_hash, line in item.symbols
             },
         }
 
@@ -157,9 +185,10 @@ def working_signature(root: Path) -> str:
     root = root.resolve()
     digest = hashlib.sha256()
     errors: list[str] = []
-    for relpath, path in _working_paths(root, errors):
+    for relpath, path, stat in _working_entries(root, errors):
         try:
-            stat = path.stat()
+            if stat is None:
+                stat = path.stat()
         except OSError as error:
             digest.update(f"{relpath}\0unreadable:{error.errno}\0".encode())
             continue
@@ -171,6 +200,62 @@ def working_signature(root: Path) -> str:
     return digest.hexdigest()
 
 
+def symbol_lines(content: bytes, relpath: str) -> dict[str, list[tuple[int, str]]]:
+    """Return the numbered source lines of every symbol in *content*.
+
+    Keys are the qualified names ``analyze()`` reports.  Each value holds whole file
+    lines, with indentation kept and line terminators removed, from the symbol's
+    first decorator to its last line, as ``(line_number, text)`` pairs.  Chunks that
+    share a qualname, such as a property getter and its setter, are concatenated in
+    source order.  Parse failures raise ``SyntaxError``, ``UnicodeError`` or
+    ``ValueError``.
+    """
+
+    source, _, collector = _visit_source(content, relpath)
+    # ``ast`` numbers lines by \n, \r\n and \r only; ``str.splitlines`` would also
+    # split on form feeds and Unicode separators and shift every later line number.
+    lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    result: dict[str, list[tuple[int, str]]] = {}
+    for qualname, start_line, end_line in collector.spans:
+        result.setdefault(qualname, []).extend(
+            (number, lines[number - 1]) for number in range(start_line, end_line + 1)
+        )
+    return result
+
+
+def read_sources(
+    root: Path, revision: str | None, relpaths: Iterable[str]
+) -> dict[str, bytes]:
+    """Return the raw bytes of the project-relative *relpaths*.
+
+    ``revision=None`` reads the working tree.  Otherwise the Git blobs at that
+    revision are read without checking anything out.  A path that cannot be read, or
+    every path when the repository cannot be located, is left out of the result.
+    """
+
+    paths = list(relpaths)
+    if not paths:
+        return {}
+    root = root.expanduser().resolve()
+    if revision is None:
+        sources: dict[str, bytes] = {}
+        for relpath in paths:
+            try:
+                sources[relpath] = (root / relpath).read_bytes()
+            except OSError:
+                continue
+        return sources
+    location = _repository_location(root, revision, [])
+    if location is None:
+        return {}
+    repository_root, prefix = location
+    blobs, _ = _git_blobs(
+        repository_root,
+        [(relpath, f"{revision}:{prefix}{relpath}") for relpath in paths],
+    )
+    return blobs
+
+
 def _result(
     nodes: dict[str, dict[str, object]],
     edges: dict[str, dict[str, object]],
@@ -180,10 +265,10 @@ def _result(
 
 
 def _is_test_path(relpath: str) -> bool:
-    path = PurePosixPath(relpath)
-    if any(part in {"tests", "test"} for part in path.parts[:-1]):
+    parts = relpath.split("/")
+    if any(part in {"tests", "test"} for part in parts[:-1]):
         return True
-    name = path.name
+    name = parts[-1]
     return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")
 
 
@@ -195,31 +280,136 @@ def _working_source_files(root: Path, errors: list[str]) -> Iterator[_SourceFile
             errors.append(f"{relpath}: cannot read source: {error}")
 
 
-def _working_paths(root: Path, errors: list[str]) -> Iterator[tuple[str, Path]]:
-    ignored = _ignored_untracked_paths(root)
+def _stat_tuple(path: Path) -> tuple[str, int, int, int]:
     try:
-        for directory, directory_names, file_names in os.walk(root, followlinks=False):
-            current = Path(directory)
-            directory_names[:] = sorted(
-                name
-                for name in directory_names
-                if not _skip_directory(current / name, root, ignored)
-            )
-            for file_name in sorted(file_names):
-                path = current / file_name
-                if path.suffix != ".py" or path.is_symlink():
+        st = path.stat()
+        return (os.fspath(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (os.fspath(path), -1, -1, -1)
+
+
+def _find_git_repo_root(root: Path) -> Path | None:
+    for candidate in (root, *root.parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            return candidate
+        if dot_git.exists():
+            return None
+    return None
+
+
+def _ignore_watch_stats(root: Path, watched_paths: Iterable[Path]) -> tuple[tuple[str, int, int, int], ...] | None:
+    repo_root = _find_git_repo_root(root)
+    if repo_root is None:
+        if (root / ".git").exists():
+            return None
+        # Non-git directory: still watch root/.git appearance and walked dirs so git init invalidates.
+        paths: list[Path] = [root / ".git", *watched_paths]
+    else:
+        git_dir = repo_root / ".git"
+        paths = [
+            git_dir / "index",
+            git_dir / "info" / "exclude",
+            git_dir / "HEAD",
+        ]
+        rel_parts = root.relative_to(repo_root).parts
+        cur = repo_root
+        paths.append(cur / ".gitignore")
+        for part in rel_parts:
+            cur = cur / part
+            paths.append(cur / ".gitignore")
+        paths.extend(watched_paths)
+    seen: set[str] = set()
+    stats: list[tuple[str, int, int, int]] = []
+    for p in paths:
+        key = os.fspath(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        stats.append(_stat_tuple(p))
+    return tuple(stats)
+
+
+def _watch_stats_unchanged(stats: tuple[tuple[str, int, int, int], ...]) -> bool:
+    for path_str, ino, mtime_ns, size in stats:
+        try:
+            st = os.stat(path_str)
+            if (st.st_ino, st.st_mtime_ns, st.st_size) != (ino, mtime_ns, size):
+                return False
+        except OSError:
+            if (ino, mtime_ns, size) != (-1, -1, -1):
+                return False
+    return True
+
+
+def _working_paths(root: Path, errors: list[str]) -> Iterator[tuple[str, Path]]:
+    for relpath, path, _ in _working_entries(root, errors):
+        yield relpath, path
+
+
+def _working_entries(
+    root: Path, errors: list[str]
+) -> Iterator[tuple[str, Path, os.stat_result | None]]:
+    root_key = os.fspath(root)
+    cached_entry = _IGNORED_CACHE.get(root_key)
+    cache_hit = False
+    if cached_entry is not None:
+        watch_stats, cached_ignored = cached_entry
+        if _watch_stats_unchanged(watch_stats):
+            _IGNORED_CACHE.move_to_end(root_key)
+            ignored = cached_ignored
+            cache_hit = True
+        else:
+            ignored = _ignored_untracked_paths(root)
+    else:
+        ignored = _ignored_untracked_paths(root)
+
+    watched_paths: list[Path] = []
+    try:
+        entries_to_yield: list[tuple[str, Path, os.stat_result | None]] = []
+
+        def walk_dir(current: Path, rel_prefix: str) -> None:
+            if not cache_hit:
+                watched_paths.append(current)
+            with os.scandir(current) as it:
+                scanned = sorted(it, key=lambda e: e.name)
+            subdirs: list[tuple[str, Path]] = []
+            for entry in scanned:
+                name = entry.name
+                if name == ".gitignore" and not cache_hit:
+                    watched_paths.append(Path(entry.path))
+                if entry.is_symlink():
                     continue
-                relpath = path.relative_to(root).as_posix()
-                if not _is_ignored_by_git(relpath, ignored):
-                    yield relpath, path
+                if entry.is_dir(follow_symlinks=False):
+                    if name in _IGNORED_DIRECTORY_NAMES:
+                        continue
+                    rel_dir = f"{rel_prefix}{name}"
+                    if _is_ignored_by_git(rel_dir, ignored):
+                        continue
+                    subdirs.append((f"{rel_dir}/", Path(entry.path)))
+                elif name.endswith(".py") and entry.is_file(follow_symlinks=False):
+                    rel_file = f"{rel_prefix}{name}"
+                    if not _is_ignored_by_git(rel_file, ignored):
+                        try:
+                            stat_res = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            stat_res = None
+                        entries_to_yield.append((rel_file, Path(entry.path), stat_res))
+            for sub_prefix, sub_path in subdirs:
+                walk_dir(sub_path, sub_prefix)
+
+        walk_dir(root, "")
+        if not cache_hit:
+            new_stats = _ignore_watch_stats(root, watched_paths)
+            if new_stats is not None:
+                _IGNORED_CACHE[root_key] = (new_stats, ignored)
+                _IGNORED_CACHE.move_to_end(root_key)
+                if len(_IGNORED_CACHE) > _IGNORED_CACHE_SIZE:
+                    _IGNORED_CACHE.popitem(last=False)
+        for item in entries_to_yield:
+            yield item
     except OSError as error:
         errors.append(f"cannot walk {root}: {error}")
-
-
-def _skip_directory(path: Path, root: Path, ignored: frozenset[str]) -> bool:
-    if path.is_symlink() or path.name in _IGNORED_DIRECTORY_NAMES:
-        return True
-    return _is_ignored_by_git(path.relative_to(root).as_posix(), ignored)
 
 
 def _ignored_untracked_paths(root: Path) -> frozenset[str]:
@@ -255,27 +445,42 @@ def _is_ignored_by_git(relpath: str, ignored: frozenset[str]) -> bool:
     return False
 
 
-def _revision_source_files(
+def _repository_location(
     root: Path, revision: str, errors: list[str]
-) -> Iterator[_SourceFile]:
+) -> tuple[Path, str] | None:
+    """Return the Git repository root and *root*'s blob-name prefix inside it.
+
+    The prefix is empty when *root* is the repository root, otherwise it ends in
+    ``/`` so it can be put in front of a project-relative path to name a blob.
+    """
+
     top_level = _git(root, ["rev-parse", "--show-toplevel"])
     if top_level is None or top_level.returncode != 0:
         errors.append(
             f"cannot read Git revision {revision!r}: {_git_message(top_level)}"
         )
-        return
+        return None
     repository_root = Path(top_level.stdout.decode().strip()).resolve()
     try:
         prefix = root.relative_to(repository_root).as_posix()
     except ValueError:
         errors.append(f"root is outside its Git repository: {root}")
+        return None
+    return repository_root, "" if prefix == "." else f"{prefix}/"
+
+
+def _revision_source_files(
+    root: Path, revision: str, errors: list[str]
+) -> Iterator[_SourceFile]:
+    location = _repository_location(root, revision, errors)
+    if location is None:
         return
+    repository_root, prefix = location
     tree = _git(repository_root, ["ls-tree", "-r", "-z", revision])
     if tree is None or tree.returncode != 0:
         errors.append(f"cannot read Git revision {revision!r}: {_git_message(tree)}")
         return
 
-    prefix = "" if prefix == "." else f"{prefix}/"
     requests: list[tuple[str, str]] = []
     for record in tree.stdout.split(b"\0"):
         if not record:
@@ -402,18 +607,26 @@ def _parse_source(content: bytes, relpath: str) -> _ParsedSource:
     return parsed
 
 
-def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
+def _visit_source(
+    content: bytes, relpath: str
+) -> tuple[str, ast.Module, "_SymbolAndImportCollector"]:
     encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
     source = content.decode(encoding)
     tree = ast.parse(source, filename=relpath)
     collector = _SymbolAndImportCollector(source)
     collector.visit(tree)
+    return source, tree, collector
+
+
+def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
+    _, tree, collector = _visit_source(content, relpath)
 
     grouped: dict[str, dict[str, object]] = {}
-    for qualname, doc, source_bytes, lineno in collector.symbols:
+    for qualname, kind, doc, source_bytes, lineno in collector.symbols:
         entry = grouped.get(qualname)
         if entry is None:
             grouped[qualname] = {
+                "kind": kind,
                 "doc": doc,
                 "chunks": [source_bytes],
                 "line": lineno,
@@ -428,6 +641,7 @@ def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
     symbols = tuple(
         (
             qualname,
+            str(entry["kind"]),
             str(entry["doc"]),
             hashlib.sha256(b"\n".join(entry["chunks"])).hexdigest(),  # type: ignore[arg-type]
             int(entry["line"]),  # type: ignore[arg-type]
@@ -453,57 +667,86 @@ def _is_type_checking_test(expr: ast.expr) -> bool:
     return False
 
 
-class _SymbolAndImportCollector(ast.NodeVisitor):
+def _symbol_kind(
+    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, in_class: bool
+) -> str:
+    """Return ``class``, ``property``, ``function`` or ``method``, the last two
+    prefixed with ``async `` for coroutines.  A def nested in a function is a
+    ``function``; only a def directly inside a class body is a method or property."""
+
+    if isinstance(node, ast.ClassDef):
+        return "class"
+    if in_class and any(_is_property_decorator(item) for item in node.decorator_list):
+        return "property"
+    kind = "method" if in_class else "function"
+    return f"async {kind}" if isinstance(node, ast.AsyncFunctionDef) else kind
+
+
+def _is_property_decorator(decorator: ast.expr) -> bool:
+    if isinstance(decorator, ast.Name):
+        return decorator.id in _PROPERTY_DECORATOR_NAMES
+    return isinstance(decorator, ast.Attribute) and decorator.attr in _PROPERTY_DECORATOR_ATTRS
+
+
+_TRY_NODES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+_MATCH_NODE = getattr(ast, "Match", None)
+
+
+class _SymbolAndImportCollector:
     def __init__(self, source: str) -> None:
         self._line_bytes = tuple(
             line.encode("utf-8") for line in source.splitlines(keepends=True)
         )
         self._scope: list[str] = []
+        # Parallel to ``_scope``: whether each enclosing symbol is a class.  Only the
+        # innermost entry decides whether a def is a method.
+        self._scope_is_class: list[bool] = []
         self._in_type_checking = False
-        self.symbols: list[tuple[str, str, bytes, int]] = []
+        self.symbols: list[tuple[str, str, str, bytes, int]] = []
+        self.spans: list[tuple[str, int, int]] = []
         self.imports: list[tuple[int, int, str | None, tuple[str, ...], bool]] = []
 
-    def visit_If(self, node: ast.If) -> None:
-        self.visit(node.test)
-        previous = self._in_type_checking
-        if _is_type_checking_test(node.test):
-            self._in_type_checking = True
-        for statement in node.body:
-            self.visit(statement)
-        self._in_type_checking = previous
-        for statement in node.orelse:
-            self.visit(statement)
+    def visit(self, tree: ast.Module) -> None:
+        self._visit_body(tree.body)
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self.imports.append(
-            (
-                0,
-                node.lineno,
-                None,
-                tuple(item.name for item in node.names),
-                self._in_type_checking,
-            )
-        )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.imports.append(
-            (
-                node.level,
-                node.lineno,
-                node.module,
-                tuple(item.name for item in node.names),
-                self._in_type_checking,
-            )
-        )
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._visit_symbol(node, node.name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_symbol(node, node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_symbol(node, node.name)
+    def _visit_body(self, statements: list[ast.stmt]) -> None:
+        for node in statements:
+            node_type = type(node)
+            if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef or node_type is ast.ClassDef:
+                self._visit_symbol(node, node.name)
+            elif node_type is ast.Import:
+                self.imports.append(
+                    (0, node.lineno, None, tuple(item.name for item in node.names), self._in_type_checking)
+                )
+            elif node_type is ast.ImportFrom:
+                self.imports.append(
+                    (node.level, node.lineno, node.module, tuple(item.name for item in node.names), self._in_type_checking)
+                )
+            elif node_type is ast.If:
+                previous = self._in_type_checking
+                if _is_type_checking_test(node.test):
+                    self._in_type_checking = True
+                self._visit_body(node.body)
+                self._in_type_checking = previous
+                if node.orelse:
+                    self._visit_body(node.orelse)
+            elif node_type is ast.With or node_type is ast.AsyncWith:
+                self._visit_body(node.body)
+            elif node_type is ast.For or node_type is ast.AsyncFor or node_type is ast.While:
+                self._visit_body(node.body)
+                if node.orelse:
+                    self._visit_body(node.orelse)
+            elif isinstance(node, _TRY_NODES):
+                self._visit_body(node.body)
+                for handler in node.handlers:
+                    self._visit_body(handler.body)
+                if node.orelse:
+                    self._visit_body(node.orelse)
+                if node.finalbody:
+                    self._visit_body(node.finalbody)
+            elif _MATCH_NODE is not None and node_type is _MATCH_NODE:
+                for case in node.cases:
+                    self._visit_body(case.body)
 
     def _visit_symbol(
         self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, name: str
@@ -512,25 +755,47 @@ class _SymbolAndImportCollector(ast.NodeVisitor):
         self.symbols.append(
             (
                 qualname,
+                _symbol_kind(node, bool(self._scope_is_class and self._scope_is_class[-1])),
                 ast.get_docstring(node, clean=True) or "",
                 self._symbol_source(node),
                 node.lineno,
             )
         )
+        start_line, _, end_line, _ = self._symbol_span(node)
+        self.spans.append((qualname, start_line, end_line))
         self._scope.append(name)
-        self.generic_visit(node)
+        self._scope_is_class.append(isinstance(node, ast.ClassDef))
+        self._visit_body(node.body)
+        self._scope_is_class.pop()
         self._scope.pop()
 
-    def _symbol_source(
-        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> bytes:
+    @staticmethod
+    def _symbol_span(
+        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> tuple[int, int, int, int | None]:
+        """Return ``(start_line, start_column, end_line, end_column)`` of a symbol.
+
+        Decorators belong to the symbol, so a decorated symbol starts at its first
+        decorator line, column 0.  Both the symbol hash and the displayed source
+        lines are derived from this span.
+        """
+
         start_line = node.lineno
         start_column = node.col_offset
         if node.decorator_list:
             start_line = min(decorator.lineno for decorator in node.decorator_list)
             start_column = 0
-        end_line = node.end_lineno or node.lineno
-        end_column = node.end_col_offset
+        return (
+            start_line,
+            start_column,
+            node.end_lineno or node.lineno,
+            node.end_col_offset,
+        )
+
+    def _symbol_source(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> bytes:
+        start_line, start_column, end_line, end_column = self._symbol_span(node)
         if start_line == end_line:
             return self._line_bytes[start_line - 1][start_column:end_column]
         source: list[bytes] = []
@@ -594,13 +859,21 @@ def _module_index(
 
 
 def _module_name(relpath: str, source_root: str) -> str | None:
-    path = PurePosixPath(relpath)
     if source_root:
-        try:
-            path = path.relative_to(PurePosixPath(source_root))
-        except ValueError:
+        prefix = f"{source_root}/"
+        if not relpath.startswith(prefix):
             return None
-    parts = list(path.with_suffix("").parts)
+        rel = relpath[len(prefix) :]
+    else:
+        rel = relpath
+    if rel.endswith(".py"):
+        rel = rel[:-3]
+    else:
+        slash = rel.rfind("/")
+        dot = rel.rfind(".")
+        if dot > slash:
+            rel = rel[:dot]
+    parts = rel.split("/")
     if parts[-1] == "__init__":
         parts.pop()
     if not parts or not all(part.isidentifier() for part in parts):

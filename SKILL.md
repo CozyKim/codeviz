@@ -1,6 +1,6 @@
 ---
 name: codeviz
-description: Initialize (`codeviz init`) and show in a local browser a Python project's module dependency graph, treemap, execution sequences, C4 system context, data flow (DFD), domain model, and state machine diagrams. Also exports everything as one self-contained offline HTML file. Use it to compare code changes, read docstrings, find system boundaries, and create or update code-backed diagrams.
+description: Initialize (`codeviz init`), update for code changes only (`codeviz update`), and show in a local browser a Python project's module dependency graph, treemap, execution sequences, C4 system context, data flow (DFD), domain model, and state machine diagrams. Also exports everything as one self-contained offline HTML file. Use it to compare code changes, read docstrings, find system boundaries, and create or update code-backed diagrams.
 ---
 
 # codeviz
@@ -16,8 +16,14 @@ Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with
 - **Initialize (`init`)**: `python3 <skill-dir>/scripts/codeviz.py init --project <root>`
   - Runs the static analysis (updates `current.json`) and prints JSON with `moduleCount`, `edgeCount`, `packageSummary`, `viewCounts`, and `missingViewTypes`.
 - **Lightweight lookup (`inspect`)**: `python3 <skill-dir>/scripts/codeviz.py inspect --project <root> [--path <dir>] [--symbols] [--limit 100]`
-  - Lists the package summary, files, and symbol names with line numbers without reading all of `current.json`.
+  - Lists the package summary, files, and symbol names, kinds (`kind`), and line numbers without reading all of `current.json`.
+- **List changes (`changes`)**: `python3 <skill-dir>/scripts/codeviz.py changes --project <root> [--base <rev>]`
+  - Prints JSON with two parts. `staleViews` lists the saved interpreted views that have stale items, with each item's `path`, `symbol`, and `staleReason`. `codeChanges` summarizes the modules and symbols that were added, modified, or removed since the Git `--base` revision (default `HEAD`).
 - **Compare changes (`--diff`)**: by default, `--diff` compares `HEAD` with the working tree. For a merge commit, use `--diff --base HEAD^1`. For a fast-forward merge, pass the commit just before the merge as `--base`.
+  - The module inspector shows the docstring once, from the compared side: the working tree, or the base for a removed module. It draws no inline diff. The symbols form one list that marks each symbol as added, modified, or removed. When the module docstring changed, its docstring block carries a **Changed** badge that opens the docstring diff popup. Click a changed symbol to open its source diff popup. When the symbol docstring also changed, the row carries a **Docstring changed** badge, and the popup gets **Source** and **Docstring** tabs. The popup offers a **Full** or **Hunks only** range and an **inline** or **split** layout. It remembers the last choice for the session.
+  - Drag across lines in a source popup to show a toolbar. **Copy ref** copies a line reference to paste into an agent. The reference is `@<path>#L<start>-<end>` (`#L<line>` for one line) on the current side and `<commit>:<path>#L<start>-<end>` on the base side. **Copy code** and Cmd+C or Ctrl+C copy the lines of the chosen side only. The path is relative to `--project`, so start the agent session in that root.
+  - With or without a comparison, the symbol list and the symbol popup title show the symbol kind above the name in small colored text. The kind is `class`, `function`, `method`, or `property`, with an `async ` prefix for coroutines. Interpreted-view evidence also shows one description. When the description changed after the view was saved, or the evidence is gone, the same **Changed** button opens a description diff popup (**Saved** to **Current**).
+  - In a viewer that the local server serves, every symbol opens, with or without a comparison. An unchanged symbol opens its current source with syntax colors and the same **Copy ref** toolbar. An `--export` HTML file holds the source of changed symbols only, so only changed symbols open there.
 - **Create or update an interpreted view (`--refresh`)**: `python3 <skill-dir>/scripts/codeviz.py --project <root> --refresh <TYPE> [--input <candidate|->]`. `<TYPE>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Use `--input -` to pipe the candidate through standard input.
 
 ## Static diagrams (`#graph`, `#treemap`)
@@ -36,6 +42,17 @@ When the user asks for `codeviz init` (first run or a rerun), follow these steps
 4. Skip a type when the project has no matching structure or evidence (or is only a small helper script). Do not invent one.
 5. For each type with confirmed evidence, write a separate `<name>.json` candidate for each distinct structural axis (see the split rules below). Validate and save each one with `--refresh <TYPE> --input -` (or a file path).
 6. After you handle the missing types, rerun `init`. Report the list of generated views and the reason for each type you skipped, then open the viewer as the request requires.
+
+## `codeviz update` procedure
+
+When the user asks to update the diagrams for the code changes only (for example "update only what changed" or `codeviz update`), do not read the whole codebase again. Follow these steps in order.
+
+1. Run `python3 <skill-dir>/scripts/codeviz.py changes --project <root> [--base <rev>]`. `--base` defaults to `HEAD`.
+2. If `staleViews` is empty and `codeChanges` has no added or modified non-test modules, do not touch the interpreted views. Report that they are up to date.
+3. Do not explore the whole repository again. Read only the `.codeviz/views/<type>/<name>.json` files that `staleViews` lists, the changed source that their `staleItems` point to, and the files in `codeChanges.addedModules` and `codeChanges.modifiedModules`.
+4. Update each view in `staleViews` in place with `--refresh <TYPE> --input -`. Keep its `<name>` and structure, and change only the evidence and flows that changed. If the code at the center of a view was deleted entirely, do not delete the view yourself. Ask the user first.
+5. Create a new `<name>.json` only when `codeChanges` adds a new structural axis under the **diagram split rules**: a new entry point, pipeline, deployment or domain boundary, or independent state machine. For internal refactoring or test-only changes, update the existing views or skip them.
+6. After the updates, rerun `changes` to confirm that the stale views are resolved. Report the views that you updated, created, and kept.
 
 ## Diagram split rules
 

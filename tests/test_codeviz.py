@@ -1,3 +1,4 @@
+import gzip
 import http.client
 import json
 import subprocess
@@ -6,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -69,6 +71,7 @@ class CodevizTests(unittest.TestCase):
             service = next(f for f in all_data["files"] if f["path"].endswith("service.py"))
             self.assertEqual(service["doc"], "주문 서비스")
             self.assertEqual(service["symbols"][0]["name"], "place_order")
+            self.assertEqual(service["symbols"][0]["kind"], "function")
 
     def test_refresh_auto_hash_stdin_utf8_and_non_python_evidence(self):
         with tempfile.TemporaryDirectory() as td:
@@ -282,6 +285,376 @@ class CodevizTests(unittest.TestCase):
                     proc.stdout.close()
                 if proc.stderr:
                     proc.stderr.close()
+
+    def test_symbol_endpoint_serves_only_scanned_symbols(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPTS_DIR / "codeviz.py"), "--project", str(root), "--no-open"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                port = int(proc.stdout.readline().strip().rsplit(":", 1)[1].rstrip("/"))
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+
+                def get(query, host=f"127.0.0.1:{port}"):
+                    conn.request("GET", f"/symbol.json?{query}", headers={"Host": host})
+                    resp = conn.getresponse()
+                    return resp, resp.read()
+
+                resp, body = get("path=src/app/service.py&symbol=place_order")
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+                data = json.loads(body)
+                self.assertEqual(
+                    data["rows"],
+                    [
+                        [" ", 3, 3, "def place_order(item: str) -> str:"],
+                        [" ", 4, 4, '    """주문을 접수한다."""'],
+                        [" ", 5, 5, "    return item"],
+                    ],
+                )
+                self.assertEqual((data["path"], data["symbol"]), ("src/app/service.py", "place_order"))
+
+                for query in (
+                    "path=README.md&symbol=place_order",
+                    "path=../x.py&symbol=place_order",
+                    "path=src/app/../app/service.py&symbol=place_order",
+                    "path=src/app/service.py&symbol=missing",
+                    "path=src/app/service.py",
+                ):
+                    resp, _ = get(query)
+                    self.assertEqual(resp.status, 404, query)
+
+                resp, _ = get("path=src/app/service.py&symbol=place_order", host="evil.com")
+                self.assertEqual(resp.status, 403)
+                conn.close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                proc.stdout.close()
+                proc.stderr.close()
+
+    def test_changes_reports_stale_views_and_git_code_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            seq = {
+                "name": "order-flow",
+                "title": "주문 흐름",
+                "steps": [
+                    {
+                        "source": "Client",
+                        "target": "Service",
+                        "label": "주문 접수",
+                        "path": "src/app/service.py",
+                        "symbol": "place_order",
+                    }
+                ],
+            }
+            ctx = {
+                "name": "app-context",
+                "title": "앱 컨텍스트",
+                "system": "app",
+                "nodes": [
+                    {
+                        "id": "app",
+                        "kind": "system",
+                        "label": "App",
+                        "description": "앱 개요",
+                        "path": "README.md",
+                    },
+                    {
+                        "id": "user",
+                        "kind": "person",
+                        "label": "User",
+                        "description": "사용자",
+                        "path": "README.md",
+                    },
+                ],
+                "relationships": [
+                    {
+                        "source": "user",
+                        "target": "app",
+                        "label": "요청",
+                        "path": "README.md",
+                    }
+                ],
+            }
+            p_seq = run_cli(
+                "--project", str(root), "--refresh", "sequence", "--input", "-",
+                input_bytes=json.dumps(seq, ensure_ascii=False).encode("utf-8"),
+            )
+            self.assertEqual(p_seq.returncode, 0, p_seq.stderr.decode())
+            p_ctx = run_cli(
+                "--project", str(root), "--refresh", "context", "--input", "-",
+                input_bytes=json.dumps(ctx, ensure_ascii=False).encode("utf-8"),
+            )
+            self.assertEqual(p_ctx.returncode, 0, p_ctx.stderr.decode())
+
+            p_clean = run_cli("changes", "--project", str(root))
+            self.assertEqual(p_clean.returncode, 0, p_clean.stderr.decode())
+            clean_data = json.loads(p_clean.stdout.decode("utf-8"))
+            self.assertEqual(clean_data["freshViewCount"], 2)
+            self.assertEqual(clean_data["staleViews"], [])
+            self.assertTrue(clean_data["codeChanges"]["available"])
+            self.assertEqual(clean_data["codeChanges"]["addedModules"], [])
+            self.assertEqual(clean_data["codeChanges"]["modifiedModules"], [])
+            self.assertEqual(clean_data["codeChanges"]["removedModules"], [])
+
+            (root / "src" / "app" / "service.py").write_text(
+                '"""주문 서비스"""\n\n'
+                'def place_order(item: str) -> str:\n'
+                '    """수정된 주문 접수"""\n'
+                '    return item.strip()\n\n'
+                'def cancel_order(order_id: str) -> bool:\n'
+                '    return True\n',
+                encoding="utf-8",
+            )
+            (root / "src" / "app" / "billing.py").write_text(
+                '"""결제 모듈"""\n\ndef charge():\n    pass\n',
+                encoding="utf-8",
+            )
+
+            p_dirty = run_cli("changes", "--project", str(root))
+            self.assertEqual(p_dirty.returncode, 0, p_dirty.stderr.decode())
+            dirty = json.loads(p_dirty.stdout.decode("utf-8"))
+            self.assertEqual(dirty["freshViewCount"], 1)
+            self.assertEqual(len(dirty["staleViews"]), 1)
+            stale = dirty["staleViews"][0]
+            self.assertEqual(stale["type"], "sequence")
+            self.assertEqual(stale["name"], "order-flow")
+            self.assertEqual(stale["staleItems"][0]["staleReason"], "modified")
+            self.assertEqual(stale["staleItems"][0]["symbol"], "place_order")
+
+            added_paths = [m["path"] for m in dirty["codeChanges"]["addedModules"]]
+            self.assertIn("src/app/billing.py", added_paths)
+            modified = dirty["codeChanges"]["modifiedModules"]
+            self.assertEqual([m["path"] for m in modified], ["src/app/service.py"])
+            self.assertEqual(modified[0]["modifiedSymbols"], ["place_order"])
+            self.assertEqual(modified[0]["addedSymbols"], ["cancel_order"])
+
+            p_bad_base = run_cli("changes", "--project", str(root), "--base", "nonexistent-rev")
+            self.assertNotEqual(p_bad_base.returncode, 0)
+
+        with tempfile.TemporaryDirectory() as td_nogit:
+            root2 = Path(td_nogit).resolve()
+            self._make_sample_project(root2)
+            p_nogit = run_cli("changes", "--project", str(root2))
+            self.assertEqual(p_nogit.returncode, 0, p_nogit.stderr.decode())
+            nogit_data = json.loads(p_nogit.stdout.decode("utf-8"))
+            self.assertFalse(nogit_data["codeChanges"]["available"])
+            self.assertEqual(nogit_data["staleViews"], [])
+
+    def test_stale_evidence_carries_doc_rows_only_when_its_description_changed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            module = root / "flow.py"
+            module.write_text(
+                'def doc_edit():\n    """Old doc."""\n    return 1\n\n\n'
+                'def code_edit():\n    """Same doc."""\n    return 1\n\n\n'
+                'def deleted():\n    """Saved doc.\n\n    Second line."""\n    return 1\n\n\n'
+                'def fresh():\n    """Fresh doc."""\n    return 1\n',
+                encoding="utf-8",
+            )
+            names = ("doc_edit", "code_edit", "deleted", "fresh")
+            seq = {
+                "name": "flow",
+                "title": "흐름",
+                "steps": [
+                    {"source": "A", "target": "B", "label": name, "path": "flow.py", "symbol": name}
+                    for name in names
+                ],
+            }
+            proc = run_cli(
+                "--project", str(root), "--refresh", "sequence", "--input", "-",
+                input_bytes=json.dumps(seq, ensure_ascii=False).encode("utf-8"),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            module.write_text(
+                'def doc_edit():\n    """New doc."""\n    return 1\n\n\n'
+                'def code_edit():\n    """Same doc."""\n    return 2\n\n\n'
+                'def fresh():\n    """Fresh doc."""\n    return 1\n',
+                encoding="utf-8",
+            )
+            view_file = root / ".codeviz" / "views" / "sequences" / "flow.json"
+            saved_bytes = view_file.read_bytes()
+
+            steps = {
+                step["symbol"]: step
+                for step in codeviz.Project(root).payload()["sequences"][0]["steps"]
+            }
+
+            self.assertEqual(
+                steps["doc_edit"]["docRows"],
+                [["-", 1, None, "Old doc."], ["+", None, 1, "New doc."]],
+            )
+            self.assertTrue(steps["code_edit"]["stale"])
+            self.assertNotIn("docRows", steps["code_edit"])
+            self.assertFalse(steps["fresh"]["stale"])
+            self.assertNotIn("docRows", steps["fresh"])
+            self.assertEqual(steps["deleted"]["staleReason"], "missing")
+            self.assertEqual(
+                steps["deleted"]["docRows"],
+                [["-", 1, None, "Saved doc."], ["-", 2, None, ""], ["-", 3, None, "Second line."]],
+            )
+            self.assertEqual(view_file.read_bytes(), saved_bytes)
+
+    def test_payload_carries_module_diffs_only_in_diff_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+            (root / "src" / "app" / "service.py").write_text(
+                '"""주문 서비스"""\n\ndef place_order(item: str) -> str:\n'
+                '    """주문을 접수한다."""\n    return item.strip()\n',
+                encoding="utf-8",
+            )
+
+            diff_payload = codeviz.Project(root, diff=True).payload()
+            self.assertEqual(list(diff_payload["moduleDiffs"]), ["src/app/service.py"])
+            symbol = diff_payload["moduleDiffs"]["src/app/service.py"]["symbols"]["place_order"]
+            self.assertEqual(symbol["status"], "modified")
+            self.assertIn(["+", None, 5, "    return item.strip()"], symbol["rows"])
+            json.dumps(diff_payload)
+
+            self.assertNotIn("moduleDiffs", codeviz.Project(root).payload())
+
+    def test_payload_before_first_commit_diffs_every_module_as_added(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+
+            payload = codeviz.Project(root, diff=True).payload()
+
+            self.assertEqual(payload["baseLabel"], "before first commit")
+            service = payload["moduleDiffs"]["src/app/service.py"]
+            self.assertEqual(service["symbols"]["place_order"]["status"], "added")
+            self.assertEqual({row[0] for row in service["symbols"]["place_order"]["rows"]}, {"+"})
+
+    def test_payload_names_the_base_commit_only_when_diffing_a_revision(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            self.assertNotIn("baseCommit", codeviz.Project(root, diff=True).payload())
+
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            self.assertEqual(codeviz.Project(root, diff=True).payload()["baseCommit"], head[:8])
+            self.assertNotIn("baseCommit", codeviz.Project(root).payload())
+
+    def test_scan_cache_reuses_current_json_and_invalidates_on_edit(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            p1 = codeviz.Project(root)
+            g1 = p1.scan()
+            self.assertTrue((root / ".codeviz" / "analysis" / "scan-cache.json").is_file())
+
+            p2 = codeviz.Project(root)
+            with mock.patch("codeviz.analyze", side_effect=AssertionError("should load from scan-cache")):
+                g2 = p2.scan()
+            self.assertEqual(g2, g1)
+
+            (root / "src" / "app" / "service.py").write_text(
+                '"""주문 서비스"""\n\ndef place_order(item: str) -> str:\n    return item\n\ndef extra():\n    return 1\n',
+                encoding="utf-8",
+            )
+            g3 = p2.scan()
+            self.assertIn("extra", g3["nodes"]["src/app/service.py"]["symbols"])
+
+    def test_http_data_gzip_and_symbol_hot_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPTS_DIR / "codeviz.py"), "--project", str(root), "--no-open"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                port = int(proc.stdout.readline().strip().rsplit(":", 1)[1].rstrip("/"))
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "GET",
+                    "/data.json",
+                    headers={"Host": f"127.0.0.1:{port}", "Accept-Encoding": "gzip, deflate"},
+                )
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("Content-Encoding"), "gzip")
+                etag = resp.getheader("ETag")
+                payload = json.loads(gzip.decompress(resp.read()).decode("utf-8"))
+                self.assertIn("src/app/service.py", payload["current"]["nodes"])
+
+                conn.request(
+                    "GET",
+                    "/data.json",
+                    headers={"Host": f"127.0.0.1:{port}", "If-None-Match": etag, "Accept-Encoding": "gzip"},
+                )
+                resp304 = conn.getresponse()
+                self.assertEqual(resp304.status, 304)
+                resp304.read()
+
+                conn.request(
+                    "GET",
+                    "/symbol.json?path=src/app/service.py&symbol=place_order",
+                    headers={"Host": f"127.0.0.1:{port}"},
+                )
+                s1 = conn.getresponse()
+                self.assertEqual(s1.status, 200)
+                s1.read()
+
+                (root / "src" / "app" / "service.py").write_text(
+                    '"""주문 서비스"""\n\ndef place_order(item: str) -> str:\n    return item\n\ndef refund_order() -> bool:\n    return True\n',
+                    encoding="utf-8",
+                )
+                conn.request(
+                    "GET",
+                    "/symbol.json?path=src/app/service.py&symbol=refund_order",
+                    headers={"Host": f"127.0.0.1:{port}"},
+                )
+                s2 = conn.getresponse()
+                self.assertEqual(s2.status, 200)
+                s2_data = json.loads(s2.read())
+                self.assertEqual(s2_data["symbol"], "refund_order")
+
+                conn.request(
+                    "GET",
+                    "/symbol.json?path=src/app/service.py&symbol=nonexistent",
+                    headers={"Host": f"127.0.0.1:{port}"},
+                )
+                s404 = conn.getresponse()
+                self.assertEqual(s404.status, 404)
+                s404.read()
+                conn.close()
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                proc.stdout.close()
+                proc.stderr.close()
 
 
 if __name__ == "__main__":

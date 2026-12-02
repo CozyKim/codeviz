@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -15,9 +16,10 @@ import webbrowser
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from analysis_engine import analyze, working_signature
+from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows
 
 _INTERPRETED_VIEW_FOLDERS = {
     "sequence": "sequences",
@@ -33,6 +35,7 @@ _NETWORK_NODE_KINDS = {
     "state": frozenset({"state", "initial", "final"}),
 }
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_SCAN_CACHE_VERSION = 1
 
 
 def encode(value):
@@ -494,6 +497,12 @@ def load_views(root, state, graph, folder, fields, file_hash_cache=None):
                             item["staleReason"] = "missing"
                             item["savedDoc"] = saved_doc
                             item["doc"] = ""
+                    # The saved description is the base: evidence is compared with the
+                    # snapshot taken when the view was stored, not with a Git revision.
+                    if item["stale"]:
+                        rows = doc_rows(saved_doc, item["doc"])
+                        if rows is not None:
+                            item["docRows"] = rows
             views.append(view)
         except (OSError, ValueError, TypeError, KeyError) as exc:
             view_errors.append(f"{folder}/{path.name}: {exc}")
@@ -546,6 +555,10 @@ def _first_doc_line(doc):
         if stripped:
             return stripped
     return ""
+
+
+def _symbols_with_status(symbol_status, status):
+    return sorted(name for name, value in symbol_status.items() if value == status)
 
 
 def _views_signature(root, state, non_python_paths):
@@ -612,6 +625,8 @@ class Project:
         self.base_key = None
         self.baseline = None
         self.current_path = self.state / "analysis" / "current.json"
+        self.scan_cache_path = self.state / "analysis" / "scan-cache.json"
+        self._head_rev_cache = None
         self._payload_cache_key = None
         self._payload_cache = None
         self._non_python_paths = set()
@@ -678,7 +693,7 @@ class Project:
             }
             if include_symbols:
                 entry["symbols"] = [
-                    {"name": sym_name, "line": sym_info.get("line", 1)}
+                    {"name": sym_name, "kind": sym_info.get("kind", ""), "line": sym_info.get("line", 1)}
                     for sym_name, sym_info in node.get("symbols", {}).items()
                 ]
             files.append(entry)
@@ -693,13 +708,214 @@ class Project:
             "files": files,
         }
 
+    def changes(self, base=None):
+        graph = self.scan()
+        file_hash_cache = {}
+        stale_views = []
+        fresh_view_count = 0
+        all_view_errors = []
+
+        for view_type, folder in _INTERPRETED_VIEW_FOLDERS.items():
+            if view_type == "sequence":
+                view_list, errs = sequences(self.root, self.state, graph, file_hash_cache)
+                fields = ("steps",)
+            else:
+                view_list, errs = interpreted_views(
+                    self.root, self.state, graph, view_type, file_hash_cache
+                )
+                fields = ("nodes", "relationships")
+            all_view_errors.extend(errs)
+
+            for view in view_list:
+                stale_items = []
+                for field_name in fields:
+                    for item in view.get(field_name, ()):
+                        if item.get("stale"):
+                            stale_items.append(
+                                {
+                                    "section": field_name,
+                                    "id": item.get("id", ""),
+                                    "label": item.get("label", ""),
+                                    "path": item.get("path", ""),
+                                    "symbol": item.get("symbol", ""),
+                                    "staleReason": item.get("staleReason", ""),
+                                    "line": item.get("line", 1),
+                                }
+                            )
+                if stale_items:
+                    stale_views.append(
+                        {
+                            "type": view_type,
+                            "name": view.get("name", ""),
+                            "title": view.get("title", ""),
+                            "viewPath": f".codeviz/views/{folder}/{view.get('name', '')}.json",
+                            "staleCount": len(stale_items),
+                            "staleItems": stale_items,
+                        }
+                    )
+                else:
+                    fresh_view_count += 1
+
+        ref = base or "HEAD"
+        if ref.startswith("-"):
+            raise ValueError("Expected a Git revision")
+        revision = git(
+            self.root,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            ref + "^{commit}",
+        )
+        if not revision:
+            if base:
+                raise ValueError(f"Unknown Git revision: {ref}")
+            code_changes = {"available": False, "reason": "no git baseline commit"}
+        else:
+            baseline = analyze(self.root, revision)
+            cur_nodes = graph["nodes"]
+            base_nodes = baseline["nodes"]
+            added_modules = [
+                {
+                    "path": p,
+                    "isTest": cur_nodes[p].get("isTest", False),
+                    "doc": _first_doc_line(cur_nodes[p].get("doc", "")),
+                    "symbolCount": len(cur_nodes[p].get("symbols", {})),
+                }
+                for p in sorted(cur_nodes.keys() - base_nodes.keys())
+            ]
+            removed_modules = sorted(base_nodes.keys() - cur_nodes.keys())
+            modified_modules = []
+            for p in sorted(cur_nodes.keys() & base_nodes.keys()):
+                if cur_nodes[p].get("hash") == base_nodes[p].get("hash"):
+                    continue
+                symbol_status = symbol_changes(cur_nodes[p], base_nodes[p])
+                modified_modules.append(
+                    {
+                        "path": p,
+                        "isTest": cur_nodes[p].get("isTest", False),
+                        "doc": _first_doc_line(cur_nodes[p].get("doc", "")),
+                        "addedSymbols": _symbols_with_status(symbol_status, "added"),
+                        "removedSymbols": _symbols_with_status(symbol_status, "removed"),
+                        "modifiedSymbols": _symbols_with_status(symbol_status, "modified"),
+                    }
+                )
+            cur_edges = graph["edges"]
+            base_edges = baseline["edges"]
+            code_changes = {
+                "available": True,
+                "base": ref,
+                "baseCommit": revision[:8],
+                "addedModules": added_modules,
+                "removedModules": removed_modules,
+                "modifiedModules": modified_modules,
+                "addedEdgeCount": len(cur_edges.keys() - base_edges.keys()),
+                "removedEdgeCount": len(base_edges.keys() - cur_edges.keys()),
+            }
+
+        return {
+            "project": str(self.root),
+            "moduleCount": len(graph["nodes"]),
+            "edgeCount": len(graph["edges"]),
+            "freshViewCount": fresh_view_count,
+            "staleViews": stale_views,
+            "viewErrors": all_view_errors,
+            "codeChanges": code_changes,
+        }
+
     def scan(self):
         signature = working_signature(self.root)
-        if signature != self.signature or self.current is None:
-            graph = analyze(self.root)
-            write_atomic(self.current_path, encode(graph))
-            self.current, self.signature = graph, signature
+        if signature == self.signature and self.current is not None:
+            return self.current
+        if (
+            self.current is None
+            and self.current_path.is_file()
+            and self.scan_cache_path.is_file()
+        ):
+            try:
+                meta = json.loads(self.scan_cache_path.read_bytes())
+                if (
+                    isinstance(meta, dict)
+                    and meta.get("version") == _SCAN_CACHE_VERSION
+                    and meta.get("signature") == signature
+                ):
+                    cached = json.loads(self.current_path.read_bytes())
+                    if (
+                        isinstance(cached, dict)
+                        and isinstance(cached.get("nodes"), dict)
+                        and isinstance(cached.get("edges"), dict)
+                        and isinstance(cached.get("errors"), list)
+                    ):
+                        self.current, self.signature = cached, signature
+                        return self.current
+            except (OSError, ValueError, TypeError):
+                pass
+        graph = analyze(self.root)
+        write_atomic(self.current_path, encode(graph))
+        write_atomic(
+            self.scan_cache_path,
+            encode({"version": _SCAN_CACHE_VERSION, "signature": signature}),
+        )
+        self.current, self.signature = graph, signature
         return self.current
+
+    def _head_watch_stats(self):
+        git_dir = None
+        for candidate in (self.root, *self.root.parents):
+            dot_git = candidate / ".git"
+            if dot_git.is_dir():
+                git_dir = dot_git
+                break
+            if dot_git.exists():
+                return None
+        if git_dir is None:
+            return None
+        head_path = git_dir / "HEAD"
+        paths = [head_path, git_dir / "packed-refs"]
+        try:
+            head_text = head_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        if head_text.startswith("ref: "):
+            ref_rel = head_text[5:].strip()
+            ref_path = (git_dir / ref_rel).resolve()
+            if not ref_path.is_relative_to(git_dir.resolve()):
+                return None
+            paths.append(ref_path)
+        stats = []
+        for p in paths:
+            try:
+                st = p.stat()
+                stats.append((os.fspath(p), st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                stats.append((os.fspath(p), -1, -1, -1))
+        return tuple(stats)
+
+    def _resolve_diff_revision(self, ref):
+        if ref == "HEAD":
+            watch_stats = self._head_watch_stats()
+            if (
+                watch_stats is not None
+                and self._head_rev_cache is not None
+                and self._head_rev_cache[0] == watch_stats
+            ):
+                return self._head_rev_cache[1]
+            revision = git(
+                self.root,
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                "HEAD^{commit}",
+            )
+            if watch_stats is not None:
+                self._head_rev_cache = (watch_stats, revision)
+            return revision
+        return git(
+            self.root,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            ref + "^{commit}",
+        )
 
     def payload(self):
         graph = self.scan()
@@ -709,13 +925,7 @@ class Project:
             ref = self.base or "HEAD"
             if ref.startswith("-"):
                 raise ValueError("Expected a Git revision")
-            revision = git(
-                self.root,
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                ref + "^{commit}",
-            )
+            revision = self._resolve_diff_revision(ref)
             if revision:
                 if revision != self.base_key:
                     self.baseline = analyze(self.root, revision)
@@ -732,7 +942,8 @@ class Project:
             else:
                 raise ValueError("--diff requires a Git repository")
 
-        views_sig = _views_signature(self.root, self.state, self._non_python_paths)
+        prev_non_python_paths = self._non_python_paths
+        views_sig = _views_signature(self.root, self.state, prev_non_python_paths)
         cache_key = (self.signature, self.diff, revision_key, views_sig)
         if cache_key == self._payload_cache_key and self._payload_cache is not None:
             return self._payload_cache
@@ -757,10 +968,19 @@ class Project:
             payload[folder] = view_list
             all_view_errors.extend(errs)
         payload["viewErrors"] = all_view_errors
+        if self.diff:
+            payload["moduleDiffs"] = module_diffs(
+                self.root, self.base_key, graph, self.baseline
+            )
+            if self.base_key:
+                payload["baseCommit"] = self.base_key[:8]
 
         self._non_python_paths = _collect_non_python_paths(payload, graph)
-        # Recompute views_sig if non-python paths changed so next check matches
-        updated_sig = _views_signature(self.root, self.state, self._non_python_paths)
+        updated_sig = (
+            views_sig
+            if self._non_python_paths == prev_non_python_paths
+            else _views_signature(self.root, self.state, self._non_python_paths)
+        )
         self._payload_cache_key = (self.signature, self.diff, revision_key, updated_sig)
         self._payload_cache = payload
         return payload
@@ -823,18 +1043,21 @@ def serve(project, no_open, port=0):
 
     last_state = None
     last_body = b""
+    last_body_gzip = b""
     etag = ""
     lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            nonlocal last_state, last_body, etag
+            nonlocal last_state, last_body, last_body_gzip, etag
             bound_port = self.server.server_port
             host = self.headers.get("Host")
             if host not in {f"127.0.0.1:{bound_port}", f"localhost:{bound_port}"}:
                 self.send_error(403)
                 return
             path = urlsplit(self.path).path
+            response_encoding = None
+            vary_accept_encoding = False
             if path in static_files:
                 file_path, mime, cache_control = static_files[path]
                 try:
@@ -845,27 +1068,77 @@ def serve(project, no_open, port=0):
                 response_etag = None
             elif path == "/data.json":
                 cache_control = "no-store"
+                vary_accept_encoding = True
                 try:
                     with lock:
                         state = project.payload()
-                        if state != last_state:
+                        if state is not last_state:
                             last_body = encode(state)
+                            last_body_gzip = gzip.compress(last_body, compresslevel=4)
                             etag = '"' + hashlib.sha256(last_body).hexdigest() + '"'
                             last_state = state
-                        content, mime, response_etag = (
+                        body_plain, body_gz, mime, response_etag = (
                             last_body,
+                            last_body_gzip,
                             "application/json; charset=utf-8",
                             etag,
                         )
-                    if self.headers.get("If-None-Match") == response_etag:
+                    if_none_match = self.headers.get("If-None-Match", "")
+                    if if_none_match == response_etag or if_none_match == f"W/{response_etag}":
                         self.send_response(304)
                         self.send_header("ETag", response_etag)
                         self.end_headers()
                         return
+                    accept_enc = self.headers.get("Accept-Encoding", "")
+                    if "gzip" in accept_enc.lower():
+                        content = body_gz
+                        response_encoding = "gzip"
+                    else:
+                        content = body_plain
                 except (OSError, TypeError, ValueError) as exc:
                     self.send_error(503, "Local scan unavailable")
                     print(exc, file=sys.stderr, flush=True)
                     return
+            elif path == "/symbol.json":
+                query = parse_qs(urlsplit(self.path).query)
+                module = query.get("path", [""])[0]
+                symbol = query.get("symbol", [""])[0]
+                def _lookup_symbol_rows(graph_obj):
+                    target = graph_obj["nodes"].get(module) if graph_obj is not None else None
+                    if target is None or symbol not in target.get("symbols", {}):
+                        return None, False, None
+                    return (
+                        target,
+                        True,
+                        symbol_source_rows(project.root, graph_obj, module, symbol),
+                    )
+
+                try:
+                    with lock:
+                        node, known, rows = _lookup_symbol_rows(project.current)
+                        if rows is None:
+                            node, known, rows = _lookup_symbol_rows(project.scan())
+                except (OSError, TypeError, ValueError) as exc:
+                    self.send_error(503, "Local scan unavailable")
+                    print(exc, file=sys.stderr, flush=True)
+                    return
+                # Only symbols the scan found are served, so a query cannot name another file.
+                if not known:
+                    self.send_error(404)
+                    return
+                if rows is None:
+                    self.send_error(409, "Source changed after the scan")
+                    return
+                # The hash names the file content the rows were read from, so the viewer can
+                # tell rows of an edited file from the ones it already holds.
+                content = encode(
+                    {"path": module, "symbol": symbol, "hash": node["hash"], "rows": rows}
+                )
+                mime, cache_control, response_etag = (
+                    "application/json; charset=utf-8",
+                    "no-store",
+                    None,
+                )
             else:
                 self.send_error(404)
                 return
@@ -873,6 +1146,10 @@ def serve(project, no_open, port=0):
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Cache-Control", cache_control)
+            if vary_accept_encoding:
+                self.send_header("Vary", "Accept-Encoding")
+            if response_encoding is not None:
+                self.send_header("Content-Encoding", response_encoding)
             if response_etag is not None:
                 self.send_header("ETag", response_etag)
             self.send_header("Content-Length", str(len(content)))
@@ -895,7 +1172,7 @@ def serve(project, no_open, port=0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["init", "inspect"])
+    parser.add_argument("command", nargs="?", choices=["init", "inspect", "changes"])
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--base", metavar="GIT_REV")
@@ -938,6 +1215,19 @@ def main():
             or args.export
         ):
             parser.error("inspect accepts only --project, --path, --symbols, --limit")
+    elif args.command == "changes":
+        if (
+            args.diff
+            or args.refresh
+            or args.input
+            or args.once
+            or args.no_open
+            or args.port
+            or args.export
+            or args.path
+            or args.symbols
+        ):
+            parser.error("changes accepts only --project and --base")
     else:
         if args.path or args.symbols:
             parser.error("--path and --symbols require inspect")
@@ -972,6 +1262,8 @@ def main():
                 )
             ).decode("utf-8")
         )
+    elif args.command == "changes":
+        print(encode(project.changes(base=args.base)).decode("utf-8"))
     elif args.refresh:
         graph = project.scan()
         if args.input:

@@ -19,7 +19,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 - **Same viewer as the live mode.** Search, zoom, drill-down, focus mode, and the evidence inspector all work in the exported file.
 - **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture.
 
-👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. Every screenshot on this page was taken from that file with all network access blocked.
+👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. The diagram screenshots on this page were taken from that file with all network access blocked.
 
 ## The seven diagrams
 
@@ -73,12 +73,28 @@ The `Response` body lifecycle, including the errors raised when a consumed strea
 
 ![State machine of the Response body lifecycle](docs/images/state.png)
 
+## Review a change, symbol by symbol
+
+```sh
+python3 scripts/codeviz.py --project path/to/your/repo --diff --base main
+```
+
+`--diff` compares the working tree with a Git revision. The module inspector marks each symbol as added, modified, or removed, and shows its kind (`class`, `function`, `method`, or `property`) above the name. Click a changed symbol to see its source diff with Python syntax colors, either in full or as hunks only, in an inline or split layout.
+
+![Source diff of RequestEncodingMixin._encode_files with a copied line reference](docs/images/diff.png)
+
+Drag across lines in the popup, and **Copy ref** copies a line reference such as `@src/requests/models.py#L238-240`. Paste it into Claude Code, started in the project root, to ask about exactly those lines. Base-side lines copy as `<commit>:<path>#L<start>-<end>`.
+
+In the live viewer, every symbol opens, changed or not. An exported file opens only the changed symbols, because it does not carry the rest of your source.
+
+The screenshot compares [psf/requests](https://github.com/psf/requests) `v2.34.2` with commit `3c7baaa`.
+
 ## Diagrams that stay honest
 
 The agent-made diagrams are not free-form drawings. Each step, node, and relationship carries evidence: a file `path` and an optional Python `symbol`.
 
 - `--refresh <type>` validates every path and symbol before it saves a view, and records a SHA-256 hash of the code it points to.
-- When that code changes or disappears later, the viewer marks the item `stale` (`modified` or `missing`) and shows the saved and current docstrings side by side.
+- When that code changes or disappears later, the viewer marks the item `stale` (`modified` or `missing`). When its description changed too, a **Changed** button opens a diff of the saved and current text.
 - The agent skips a diagram type when the project has no evidence for it, instead of inventing one.
 
 ## Install
@@ -91,7 +107,7 @@ Requirements: Python 3.10 or later and a browser. There are no third-party Pytho
 git clone https://github.com/CozyKim/codeviz.git ~/.claude/skills/codeviz
 ```
 
-Then ask your agent for `codeviz init` in a Python project. It runs the static analysis, reads the code, writes the interpreted diagrams with evidence, and opens the viewer. The agent-facing procedure and JSON schemas are in [SKILL.md](SKILL.md).
+Then ask your agent for `codeviz init` in a Python project. It runs the static analysis, reads the code, writes the interpreted diagrams with evidence, and opens the viewer. After later code changes, ask for `codeviz update`. The agent then reads only the changed code and the stale views, and updates those views in place. The agent-facing procedure and JSON schemas are in [SKILL.md](SKILL.md).
 
 **As a plain CLI**
 
@@ -109,6 +125,7 @@ python3 scripts/codeviz.py --project <root> --export out.html         # single o
 python3 scripts/codeviz.py --project <root> --diff [--base <rev>]     # compare the working tree with HEAD (or <rev>)
 python3 scripts/codeviz.py --project <root> --refresh <type> --input view.json   # validate and save a diagram
 python3 scripts/codeviz.py inspect --project <root> --symbols          # light listing of files and symbols
+python3 scripts/codeviz.py changes --project <root> [--base <rev>]      # stale views + code changes since HEAD (or <rev>), as JSON
 ```
 
 `<type>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Output is stored in `<root>/.codeviz/`, which ignores itself in Git.
@@ -116,7 +133,7 @@ python3 scripts/codeviz.py inspect --project <root> --symbols          # light l
 ## How it works
 
 - **Never runs your code.** `analysis_engine.py` parses the source with `ast` and `tokenize`. It does not import or execute the target project. `--diff` reads Git blobs directly and does not touch your working tree.
-- **Local only.** The live viewer listens on `127.0.0.1` and accepts only loopback `Host` headers. The graph layout runs in the browser with a bundled copy of [elkjs](https://github.com/kieler/elkjs), so nothing loads from a CDN.
+- **Local only.** The live viewer listens on `127.0.0.1` and accepts only loopback `Host` headers. Its source endpoint answers only for modules and symbols in the scanned graph, so it cannot read other files. The graph layout runs in the browser with a bundled copy of [elkjs](https://github.com/kieler/elkjs), so nothing loads from a CDN.
 - **No daemon, no hidden LLM calls.** The static views come from the CLI. The interpreted views come from your coding agent, through `--refresh`.
 
 The full design is in [references/design.md](references/design.md).

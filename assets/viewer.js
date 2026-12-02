@@ -5,11 +5,86 @@
   const REFRESH_MS = 2000;
   const MODES = ["graph", "treemap", "sequence", "context", "dataflow", "domain", "state"];
   const INTERPRETED_MODES = ["context", "dataflow", "domain", "state"];
-  const elk = typeof ELK === "function" ? new ELK() : null;
+  const ELK_CACHE_MAX = 24;
+  const elkLayoutCache = new Map();
+  let elkWorkerFailed = false;
+  let elkMainThread = null;
+  let elkWorkerUrl = null;
+  function createElkInstance() {
+    if (typeof ELK !== "function") return null;
+    if (
+      !window.__CODEVIZ_STATIC_PAYLOAD__ &&
+      !elkWorkerFailed &&
+      typeof Worker === "function" &&
+      typeof Blob === "function" &&
+      window.location.protocol !== "file:"
+    ) {
+      try {
+        const elkScriptUrl = new URL("./vendor/elk.bundled.js", window.location.href).href;
+        // elk.bundled.js lazily requires elk-worker.min.js inside new ELK() to register self.onmessage.
+        const blob = new Blob(
+          [`importScripts(${JSON.stringify(elkScriptUrl)}); new ELK();`],
+          { type: "application/javascript" }
+        );
+        elkWorkerUrl = URL.createObjectURL(blob);
+        return new ELK({
+          workerFactory: () => new Worker(elkWorkerUrl),
+          algorithms: ["layered"],
+        });
+      } catch (_err) {
+        elkWorkerFailed = true;
+      }
+    }
+    if (!elkMainThread) elkMainThread = new ELK({ algorithms: ["layered"] });
+    return elkMainThread;
+  }
+  let elk = createElkInstance();
+  async function runElkLayout(input) {
+    if (!elk) return null;
+    try {
+      const result = await elk.layout(input);
+      if (elkWorkerUrl) {
+        URL.revokeObjectURL(elkWorkerUrl);
+        elkWorkerUrl = null;
+      }
+      return result;
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      const isDomainError = /java\.|org\.eclipse\.elk|Unsupported/i.test(msg);
+      if (!isDomainError && !elkWorkerFailed && elk !== elkMainThread) {
+        elkWorkerFailed = true;
+        if (elkWorkerUrl) {
+          URL.revokeObjectURL(elkWorkerUrl);
+          elkWorkerUrl = null;
+        }
+        elkMainThread = new ELK({ algorithms: ["layered"] });
+        elk = elkMainThread;
+        return await elk.layout(input);
+      }
+      throw err;
+    }
+  }
+  function elkCacheGet(key) {
+    if (!elkLayoutCache.has(key)) return null;
+    const val = elkLayoutCache.get(key);
+    elkLayoutCache.delete(key);
+    elkLayoutCache.set(key, val);
+    return val;
+  }
+  function elkCacheSet(key, val) {
+    if (!val) return;
+    if (elkLayoutCache.has(key)) elkLayoutCache.delete(key);
+    elkLayoutCache.set(key, val);
+    if (elkLayoutCache.size > ELK_CACHE_MAX) {
+      const oldestKey = elkLayoutCache.keys().next().value;
+      elkLayoutCache.delete(oldestKey);
+    }
+  }
 
   const state = {
     payload: null,
     model: null,
+    modelVersion: 0,
     etag: "",
     signature: "",
     lastUpdatedLabel: "",
@@ -251,7 +326,7 @@
     ) {
       updateGraphSelectionClasses();
       renderGraphInspector();
-      renderGraphMinimap();
+      updateGraphMinimapSelection();
       state.restoringHistory = false;
       return;
     }
@@ -280,6 +355,7 @@
       btn.type = "button";
       btn.addEventListener("click", () => {
         toast.hidden = true;
+        toast.replaceChildren();
         if (toastTimer) {
           window.clearTimeout(toastTimer);
           toastTimer = null;
@@ -291,6 +367,7 @@
     toast.hidden = false;
     toastTimer = window.setTimeout(() => {
       toast.hidden = true;
+      toast.replaceChildren();
       toastTimer = null;
     }, durationMs);
   }
@@ -416,17 +493,41 @@
       this.y = 0;
       this.contentWidth = 800;
       this.contentHeight = 500;
+      this.contentBounds = null;
+      this.stageW = 0;
+      this.stageH = 0;
+      this.svgRect = null;
       this.fitted = false;
       this.pointer = null;
       this.dragged = false;
       this.onTransform = null;
+      this._rafId = 0;
+      this._stopPanTimer = 0;
       this.bind();
     }
 
-    setScene(sceneGroup, contentWidth, contentHeight, autoFit = false) {
+    refreshSize() {
+      if (!this.stage || !this.svg) return false;
+      const w = this.stage.clientWidth;
+      const h = this.stage.clientHeight;
+      if (!w || !h) {
+        this.stageW = 0;
+        this.stageH = 0;
+        this.svgRect = null;
+        return false;
+      }
+      this.stageW = w;
+      this.stageH = h;
+      this.svgRect = this.svg.getBoundingClientRect();
+      return true;
+    }
+
+    setScene(sceneGroup, contentWidth, contentHeight, autoFit = false, contentBounds = null) {
       this.scene = sceneGroup;
       this.contentWidth = Math.max(100, contentWidth);
       this.contentHeight = Math.max(100, contentHeight);
+      this.contentBounds = contentBounds;
+      this.refreshSize();
       if (autoFit || !this.fitted) {
         this.fit();
       } else {
@@ -435,25 +536,35 @@
     }
 
     apply() {
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = 0;
+      }
       if (this.scene) {
-        this.scene.setAttribute(
-          "transform",
-          `translate(${this.x.toFixed(2)} ${this.y.toFixed(2)}) scale(${this.scale.toFixed(4)})`
-        );
+        this.scene.style.transform = `translate3d(${this.x.toFixed(2)}px, ${this.y.toFixed(2)}px, 0) scale(${this.scale.toFixed(4)})`;
       }
       this.onTransform?.();
     }
 
+    scheduleApply() {
+      if (this._rafId) return;
+      this._rafId = requestAnimationFrame(() => {
+        this._rafId = 0;
+        this.apply();
+      });
+    }
+
     fit(options = {}) {
       if (!this.stage) return;
-      const w = this.stage.clientWidth;
-      const h = this.stage.clientHeight;
+      if (!this.stageW || !this.stageH) this.refreshSize();
+      const w = this.stageW;
+      const h = this.stageH;
       if (!w || !h) {
         this.fitted = false;
         return;
       }
-      let box = { x: 0, y: 0, width: this.contentWidth, height: this.contentHeight };
-      if (this.scene && this.scene.isConnected) {
+      let box = this.contentBounds || { x: 0, y: 0, width: this.contentWidth, height: this.contentHeight };
+      if (!this.contentBounds && this.scene && this.scene.isConnected) {
         try {
           const measured = this.scene.getBBox();
           if (measured.width > 0 && measured.height > 0) box = measured;
@@ -505,9 +616,10 @@
       this.apply();
     }
 
-    zoomAt(factor, clientX, clientY) {
-      const rect = this.svg.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+    zoomAt(factor, clientX, clientY, deferApply = false) {
+      if (!this.svgRect || !this.svgRect.width) this.refreshSize();
+      const rect = this.svgRect;
+      if (!rect || !rect.width || !rect.height) return;
       const px = clientX === undefined ? rect.width / 2 : clientX - rect.left;
       const py = clientY === undefined ? rect.height / 2 : clientY - rect.top;
       const nextScale = clamp(this.scale * factor, 0.02, 4.0);
@@ -516,12 +628,14 @@
       this.y = py - (py - this.y) * ratio;
       this.scale = nextScale;
       this.fitted = true;
-      this.apply();
+      if (deferApply) this.scheduleApply();
+      else this.apply();
     }
 
     centerOn(boxX, boxY, boxW, boxH) {
-      const w = this.stage.clientWidth;
-      const h = this.stage.clientHeight;
+      if (!this.stageW || !this.stageH) this.refreshSize();
+      const w = this.stageW;
+      const h = this.stageH;
       if (!w || !h) return;
       this.scale = clamp(Math.max(this.scale, 0.75), 0.02, 2.0);
       this.x = w / 2 - (boxX + boxW / 2) * this.scale;
@@ -537,7 +651,7 @@
         (event) => {
           event.preventDefault();
           const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-          this.zoomAt(factor, event.clientX, event.clientY);
+          this.zoomAt(factor, event.clientX, event.clientY, true);
         },
         { passive: false }
       );
@@ -545,6 +659,7 @@
         if (event.button !== 0) return;
         this.dragged = false;
         if (event.target.closest?.("[data-interactive='true']")) return;
+        this.refreshSize();
         this.pointer = {
           id: event.pointerId,
           startX: event.clientX,
@@ -563,13 +678,16 @@
         this.x = this.pointer.originX + dx;
         this.y = this.pointer.originY + dy;
         this.fitted = true;
-        this.apply();
+        this.scheduleApply();
       });
       const stopPan = () => {
+        if (this.pointer && this._rafId) this.apply();
         this.pointer = null;
         this.svg.classList.remove("is-panning");
         if (this.dragged) {
-          window.setTimeout(() => {
+          if (this._stopPanTimer) clearTimeout(this._stopPanTimer);
+          this._stopPanTimer = window.setTimeout(() => {
+            this._stopPanTimer = 0;
             this.dragged = false;
           }, 0);
         }
@@ -593,8 +711,13 @@
       }
       if ("ResizeObserver" in window) {
         new ResizeObserver(() => {
-          if (!this.fitted && this.stage.clientWidth > 0 && this.scene) {
+          const hadSize = this.stageW > 0;
+          this.refreshSize();
+          if (!this.fitted && this.stageW > 0 && this.scene) {
             this.fit();
+          } else if (hadSize && this.mode === "graph" && state.payload) {
+            updateGraphMinimapViewport();
+            updateGraphViewportCulling(true);
           }
         }).observe(this.stage);
       }
@@ -618,6 +741,7 @@
       savedDoc: asText(value.savedDoc),
       stale: Boolean(value.stale),
       staleReason: asText(value.staleReason),
+      docRows: Array.isArray(value.docRows) ? value.docRows : null,
       line: Number.isFinite(Number(value.line)) ? Number(value.line) : null,
     };
   }
@@ -713,6 +837,9 @@
       base,
       diff: Boolean(source.diff),
       baseLabel: asText(source.baseLabel, "Baseline snapshot"),
+      // Short id of the compared Git commit; empty when the base is not a commit.
+      baseCommit: asText(source.baseCommit),
+      moduleDiffs: asRecord(source.moduleDiffs),
       viewErrors: Array.isArray(source.viewErrors) ? source.viewErrors.map((v) => asText(v)) : [],
       sequences,
       contexts: normalizeNetworkViews(source, "contexts", ["person", "system"], "System context"),
@@ -722,11 +849,36 @@
     };
   }
 
-  function statusFor(current, base, compare) {
+  function nodeStatusFor(current, base, compare) {
     if (!compare) return "same";
     if (!current && base) return "removed";
     if (current && !base) return "added";
-    if (stableStringify(current) !== stableStringify(base)) return "modified";
+    if (
+      current.hash !== base.hash ||
+      (current.doc || "") !== (base.doc || "") ||
+      Boolean(current.isTest) !== Boolean(base.isTest)
+    ) {
+      return "modified";
+    }
+    return "same";
+  }
+
+  function edgeStatusFor(current, base, compare) {
+    if (!compare) return "same";
+    if (!current && base) return "removed";
+    if (current && !base) return "added";
+    if (
+      Boolean(current.typeOnly) !== Boolean(base.typeOnly) ||
+      (current.line || null) !== (base.line || null)
+    ) {
+      return "modified";
+    }
+    const a = Array.isArray(current.imports) ? current.imports : [];
+    const b = Array.isArray(base.imports) ? base.imports : [];
+    if (a.length !== b.length) return "modified";
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return "modified";
+    }
     return "same";
   }
 
@@ -734,12 +886,20 @@
     return { added: "Added", modified: "Modified", removed: "Removed", same: "Unchanged" }[status] || status;
   }
 
-  function nodeSearchText(path, current, base) {
-    const syms = Object.keys(asRecord(current?.symbols)).concat(Object.keys(asRecord(base?.symbols)));
-    return [path, current?.doc, base?.doc, ...syms].join(" ").toLocaleLowerCase();
+  function countSymbolChanges(moduleDiff) {
+    const counts = { added: 0, modified: 0, removed: 0 };
+    for (const symbol of Object.values(asRecord(moduleDiff?.symbols))) {
+      const status = asRecord(symbol).status;
+      if (status in counts) counts[status] += 1;
+    }
+    return counts;
   }
 
   function deriveModel(payload) {
+    state.modelVersion += 1;
+    elkLayoutCache.clear();
+    treemapTreeCache = null;
+    symbolSourceCache.clear();
     const cNodes = payload.current.nodes;
     const cEdges = payload.current.edges;
     const bNodes = payload.base ? payload.base.nodes : {};
@@ -753,35 +913,67 @@
       if (e.target) nodePaths.add(asText(e.target));
     }
 
+    const searchIndex = new Map();
     const nodes = [...nodePaths].sort((a, b) => a.localeCompare(b, "en")).map((path) => {
       const current = cNodes[path] || null;
       const base = bNodes[path] || null;
+      const moduleDiff = compare ? asRecord(payload.moduleDiffs)[path] : null;
+      const diff = moduleDiff && typeof moduleDiff === "object" ? moduleDiff : null;
+      const lowerPath = path.toLocaleLowerCase();
+      const slash = lowerPath.lastIndexOf("/");
+      const fileName = slash >= 0 ? lowerPath.slice(slash + 1) : lowerPath;
+      const stem = fileName.endsWith(".py") ? fileName.slice(0, -3) : fileName;
+      const active = current || base;
+      const rawSyms = Object.keys(asRecord(active?.symbols));
+      searchIndex.set(path, {
+        lowerPath,
+        fileName,
+        stem,
+        docLower: asText(active?.doc).toLocaleLowerCase(),
+        syms: rawSyms.map((name) => ({ name, lower: name.toLocaleLowerCase() })),
+      });
       return {
         path,
         current,
         base,
-        status: statusFor(current, base, compare),
-        isTest: Boolean((current || base)?.isTest),
-        searchText: nodeSearchText(path, current, base),
+        status: nodeStatusFor(current, base, compare),
+        isTest: Boolean(active?.isTest),
+        diff,
+        symbolCounts: countSymbolChanges(diff),
       };
     });
 
     const edgeKeys = new Set([...Object.keys(cEdges), ...Object.keys(bEdges)]);
+    const outgoingByPath = new Map();
+    const incomingByPath = new Map();
     const edges = [...edgeKeys].sort((a, b) => a.localeCompare(b, "en")).map((key) => {
       const current = cEdges[key] || null;
       const base = bEdges[key] || null;
       const ref = current || base || {};
-      return {
+      const edge = {
         key,
         current,
         base,
-        status: statusFor(current, base, compare),
+        status: edgeStatusFor(current, base, compare),
         source: asText(ref.source, "?"),
         target: asText(ref.target, "?"),
         line: ref.line || null,
         typeOnly: Boolean(ref.typeOnly),
         imports: Array.isArray(ref.imports) ? ref.imports.map((v) => asText(v)).filter(Boolean) : [],
       };
+      let outList = outgoingByPath.get(edge.source);
+      if (!outList) {
+        outList = [];
+        outgoingByPath.set(edge.source, outList);
+      }
+      outList.push(edge);
+      let inList = incomingByPath.get(edge.target);
+      if (!inList) {
+        inList = [];
+        incomingByPath.set(edge.target, inList);
+      }
+      inList.push(edge);
+      return edge;
     });
 
     return {
@@ -789,6 +981,9 @@
       edges,
       nodeByPath: new Map(nodes.map((n) => [n.path, n])),
       edgeByKey: new Map(edges.map((e) => [e.key, e])),
+      outgoingByPath,
+      incomingByPath,
+      searchIndex,
       compare,
     };
   }
@@ -1461,14 +1656,25 @@
   }
 
   function buildSectionPath(sections, offsetX, offsetY) {
-    if (!sections || !sections.length) return { d: "", mid: { x: 0, y: 0 } };
+    if (!sections || !sections.length) return { d: "", mid: { x: 0, y: 0 }, minX: 0, minY: 0, maxX: 0, maxY: 0 };
     const pts = [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const pushPt = (x, y) => {
+      pts.push({ x, y });
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    };
     for (const s of sections) {
-      pts.push({ x: s.startPoint.x + offsetX, y: s.startPoint.y + offsetY });
+      pushPt(s.startPoint.x + offsetX, s.startPoint.y + offsetY);
       for (const b of s.bendPoints || []) {
-        pts.push({ x: b.x + offsetX, y: b.y + offsetY });
+        pushPt(b.x + offsetX, b.y + offsetY);
       }
-      pts.push({ x: s.endPoint.x + offsetX, y: s.endPoint.y + offsetY });
+      pushPt(s.endPoint.x + offsetX, s.endPoint.y + offsetY);
     }
     let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
     for (let i = 1; i < pts.length; i++) {
@@ -1477,7 +1683,7 @@
     const midIdx = Math.floor(pts.length / 2);
     const a = pts[Math.max(0, midIdx - 1)];
     const b = pts[midIdx];
-    return { d, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+    return { d, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, minX, minY, maxX, maxY };
   }
 
   function makeMarkerDefs(prefix) {
@@ -1496,10 +1702,11 @@
       const marker = svgElement("marker", {
         id: `${prefix}-arrow-${name}`,
         viewBox: "0 0 10 10",
+        markerUnits: "userSpaceOnUse",
         refX: "8.5",
         refY: "5",
-        markerWidth: "6",
-        markerHeight: "6",
+        markerWidth: "10",
+        markerHeight: "10",
         orient: "auto",
       });
       marker.appendChild(svgElement("path", { d: "M 0 1 L 9 5 L 0 9 z", fill: color }));
@@ -1527,9 +1734,10 @@
     }
     $("graph-empty").hidden = true;
 
-    const elkInput = {
-      id: "root",
-      layoutOptions: {
+    const layoutCacheKey = `g|${state.modelVersion}|${gs.status}|${graphLayoutSignature()}`;
+    let laidOut = elkCacheGet(layoutCacheKey);
+    if (!laidOut) {
+      const layoutOptions = {
         "elk.algorithm": "layered",
         "elk.direction": "RIGHT",
         "elk.hierarchyHandling": "INCLUDE_CHILDREN",
@@ -1538,41 +1746,140 @@
         "elk.spacing.nodeNode": "26",
         "elk.layered.spacing.edgeNodeBetweenLayers": "24",
         "elk.separateConnectedComponents": "true",
-      },
-      children: sceneData.rootItems.map(toElkGraphNode),
-      edges: sceneData.bundles.map((b) => ({
-        id: b.key,
-        sources: [b.source],
-        targets: [b.target],
-      })),
-    };
-
-    let laidOut;
-    try {
-      laidOut = elk ? await elk.layout(elkInput) : null;
-    } catch (_err) {
-      // Fallback without hierarchy if ELK rejects edge configuration
-      const flatChildren = [...sceneData.leafById.values()]
-        .filter((l) => sceneData.rootItems.some((r) => containsLeaf(r, l.id)))
-        .map((l) => ({ id: l.id, width: l.width, height: l.height }));
-      laidOut = await elk.layout({
+      };
+      if (sceneData.leafById.size > 60 || sceneData.bundles.length > 200) {
+        layoutOptions["elk.layered.thoroughness"] = "3";
+      }
+      const elkInput = {
         id: "root",
-        layoutOptions: { "elk.algorithm": "layered", "elk.direction": "RIGHT" },
-        children: flatChildren,
-        edges: elkInput.edges,
-      });
+        layoutOptions,
+        children: sceneData.rootItems.map(toElkGraphNode),
+        edges: sceneData.bundles.map((b) => ({
+          id: b.key,
+          sources: [b.source],
+          targets: [b.target],
+        })),
+      };
+
+      try {
+        laidOut = await runElkLayout(elkInput);
+      } catch (_err) {
+        // Fallback without hierarchy if ELK rejects edge configuration
+        const visibleIds = new Set();
+        const collectIds = (items) => {
+          for (const item of items) {
+            if (item.kind === "group") collectIds(item.children);
+            else visibleIds.add(item.id);
+          }
+        };
+        collectIds(sceneData.rootItems);
+        const flatChildren = [];
+        for (const id of visibleIds) {
+          const leaf = sceneData.leafById.get(id);
+          if (leaf) flatChildren.push({ id: leaf.id, width: leaf.width, height: leaf.height });
+        }
+        laidOut = await runElkLayout({
+          id: "root",
+          layoutOptions: { "elk.algorithm": "layered", "elk.direction": "RIGHT" },
+          children: flatChildren,
+          edges: elkInput.edges,
+        });
+      }
+      if (gen !== gs.renderGen || !laidOut) return;
+      elkCacheSet(layoutCacheKey, laidOut);
     }
-    if (gen !== gs.renderGen || !laidOut) return;
 
     const nodePositions = new Map();
     collectElkPositions(laidOut, 0, 0, nodePositions);
-    gs.layout = { sceneData, nodePositions };
+    let bMinX = Infinity;
+    let bMinY = Infinity;
+    let bMaxX = -Infinity;
+    let bMaxY = -Infinity;
+    for (const pos of nodePositions.values()) {
+      if (pos.x < bMinX) bMinX = pos.x;
+      if (pos.y < bMinY) bMinY = pos.y;
+      if (pos.x + pos.width > bMaxX) bMaxX = pos.x + pos.width;
+      if (pos.y + pos.height > bMaxY) bMaxY = pos.y + pos.height;
+    }
+    const sceneBounds =
+      bMinX < Infinity
+        ? { x: bMinX, y: bMinY, width: Math.max(100, bMaxX - bMinX), height: Math.max(80, bMaxY - bMinY) }
+        : { x: 0, y: 0, width: laidOut.width || 900, height: laidOut.height || 600 };
+
+    const outBundles = new Map();
+    const inBundles = new Map();
+    for (const b of sceneData.bundles) {
+      let outList = outBundles.get(b.source);
+      if (!outList) {
+        outList = [];
+        outBundles.set(b.source, outList);
+      }
+      outList.push(b);
+      let inList = inBundles.get(b.target);
+      if (!inList) {
+        inList = [];
+        inBundles.set(b.target, inList);
+      }
+      inList.push(b);
+    }
+    const groupLeaves = new Map();
+    const leafAncestors = new Map();
+    function indexHierarchy(items, ancestors) {
+      const collected = [];
+      for (const item of items) {
+        if (item.kind === "group") {
+          const nextAncestors = [...ancestors, item.id];
+          const desc = indexHierarchy(item.children, nextAncestors);
+          groupLeaves.set(item.id, desc);
+          for (const lid of desc) collected.push(lid);
+        } else {
+          leafAncestors.set(item.id, ancestors);
+          collected.push(item.id);
+        }
+      }
+      return collected;
+    }
+    indexHierarchy(sceneData.rootItems, []);
+
+    const cullItems = [];
+    const nodeEls = new Map();
+    const groupEls = new Map();
+    const edgeEls = new Map();
 
     svg.replaceChildren(makeMarkerDefs("graph"));
     const scene = svgElement("g", { class: "canvas-scene" });
     const groupLayer = svgElement("g", { class: "group-layer" });
     const edgeLayer = svgElement("g", { class: "edge-layer" });
     const nodeLayer = svgElement("g", { class: "node-layer" });
+
+    gs.layout = {
+      sceneData,
+      nodePositions,
+      bounds: sceneBounds,
+      cullItems,
+      cullWindow: null,
+      outBundles,
+      inBundles,
+      groupLeaves,
+      leafAncestors,
+      sceneEl: scene,
+      edgeLayerEl: edgeLayer,
+      nodeEls,
+      groupEls,
+      edgeEls,
+      litState: {
+        active: false,
+        anchorSig: "",
+        focusKey: null,
+        selectedNode: null,
+        hoverNode: null,
+        selectedEdge: null,
+        hoverEdge: null,
+        nodes: new Set(),
+        groups: new Set(),
+        edges: new Set(),
+      },
+    };
 
     // Render expanded compound groups in tree order (parents before children)
     function drawGroups(items) {
@@ -1644,6 +1951,8 @@
           drillBtn.appendChild(drillTip);
           g.appendChild(drillBtn);
           groupLayer.appendChild(g);
+          groupEls.set(item.id, g);
+          cullItems.push({ el: g, minX: pos.x - 4, minY: pos.y - 4, maxX: pos.x + pos.width + 4, maxY: pos.y + pos.height + 4, hidden: false });
         }
         drawGroups(item.children);
       }
@@ -1657,7 +1966,7 @@
       const containerPos = edge.container && edge.container !== "root" ? nodePositions.get(edge.container) : null;
       const ox = containerPos ? containerPos.x : 0;
       const oy = containerPos ? containerPos.y : 0;
-      const { d, mid } = buildSectionPath(edge.sections, ox, oy);
+      const { d, mid, minX, minY, maxX, maxY } = buildSectionPath(edge.sections, ox, oy);
       if (!d) continue;
 
       const isCycle = sceneData.cycleEdgeKeys.has(bundle.key);
@@ -1677,15 +1986,14 @@
       if (bundle.typeOnly) classes.push("is-type-only");
       if (bundle.status !== "same") classes.push(`is-${bundle.status}`);
       if (isCycle) classes.push("is-cycle");
-      g.appendChild(
-        svgElement("path", {
-          d,
-          class: classes.join(" "),
-          style: `stroke-width:${strokeWidth}px`,
-          "data-base-marker": baseMarker,
-          "marker-end": `url(#graph-arrow-${markerKind})`,
-        })
-      );
+      const lineEl = svgElement("path", {
+        d,
+        class: classes.join(" "),
+        style: `stroke-width:${strokeWidth}px`,
+        "data-base-marker": baseMarker,
+        "marker-end": `url(#graph-arrow-${markerKind})`,
+      });
+      g.appendChild(lineEl);
       if (bundle.weight > 1) {
         const label = String(bundle.weight);
         const bw = Math.max(20, label.length * 8 + 10);
@@ -1693,6 +2001,8 @@
         svgText(g, mid.x, mid.y + 3.5, label, "g-weight-text", { "text-anchor": "middle" });
       }
       edgeLayer.appendChild(g);
+      edgeEls.set(bundle.key, { g, line: lineEl, baseMarker, marker: markerKind });
+      cullItems.push({ el: g, minX: minX - 24, minY: minY - 24, maxX: maxX + 24, maxY: maxY + 24, hidden: false });
     }
 
     // Render leaf nodes (collapsed packages and files)
@@ -1753,7 +2063,8 @@
           g.appendChild(svgElement("rect", { class: "file-card-rect", x: "0", y: "0", width: item.width, height: item.height, rx: "7" }));
           g.appendChild(svgElement("circle", { class: "g-status-dot", cx: "13", cy: "18", r: "4" }));
           svgText(g, 23, 22, truncate(item.label, 21), "g-node-title");
-          svgText(g, 13, 41, `${symCount} symbols${state.model.compare ? ` · ${statusLabel(item.status)}` : ""}`, "g-node-meta");
+          const changeText = (item.status === "modified" && symbolChangeSummary(n.symbolCounts)) || statusLabel(item.status);
+          svgText(g, 13, 41, `${symCount} symbols${state.model.compare ? ` · ${changeText}` : ""}`, "g-node-meta");
           svgText(g, 13, 56, truncate(asText(active.doc, "No docstring"), 27), "g-node-doc");
         }
         if (gs.focusOnly && gs.focusAnchor?.type === "node" && gs.focusAnchor.key === item.id) {
@@ -1765,22 +2076,23 @@
         title.textContent = item.kind === "package" ? item.pkgPath : item.path;
         g.appendChild(title);
         nodeLayer.appendChild(g);
+        nodeEls.set(item.id, g);
+        cullItems.push({ el: g, minX: pos.x - 4, minY: pos.y - 4, maxX: pos.x + item.width + 4, maxY: pos.y + item.height + 4, hidden: false });
       }
     }
     drawLeaves(sceneData.rootItems);
 
     scene.append(groupLayer, edgeLayer, nodeLayer);
     svg.appendChild(scene);
-    viewports.graph.setScene(scene, laidOut.width || 900, laidOut.height || 600, forceFit);
+    viewports.graph.setScene(scene, laidOut.width || 900, laidOut.height || 600, forceFit, sceneBounds);
     if (centerNodeKey) {
       const pos = nodePositions.get(centerNodeKey);
       if (pos) viewports.graph.centerOn(pos.x, pos.y, pos.width, pos.height);
       else viewports.graph.fit();
     } else if (preserveAnchor) {
       const newPos = nodePositions.get(preserveAnchor.key);
-      const stageEl = viewports.graph.stage;
-      const stageW = stageEl?.clientWidth || 0;
-      const stageH = stageEl?.clientHeight || 0;
+      const stageW = viewports.graph.stageW || 0;
+      const stageH = viewports.graph.stageH || 0;
       if (newPos && stageW > 0 && stageH > 0) {
         const cx = newPos.x + newPos.width / 2;
         const cy = newPos.y + newPos.height / 2;
@@ -1790,17 +2102,12 @@
         viewports.graph.apply();
 
         if (gs.focusOnly) {
-          try {
-            const box = scene.getBBox();
-            const left = viewports.graph.x + box.x * viewports.graph.scale;
-            const top = viewports.graph.y + box.y * viewports.graph.scale;
-            const right = left + box.width * viewports.graph.scale;
-            const bottom = top + box.height * viewports.graph.scale;
-            if (left < 8 || top < 8 || right > stageW - 8 || bottom > stageH - 8) {
-              viewports.graph.fit();
-            }
-          } catch (_err) {
-            // Keep anchor-preserved transform
+          const left = viewports.graph.x + sceneBounds.x * viewports.graph.scale;
+          const top = viewports.graph.y + sceneBounds.y * viewports.graph.scale;
+          const right = left + sceneBounds.width * viewports.graph.scale;
+          const bottom = top + sceneBounds.height * viewports.graph.scale;
+          if (left < 8 || top < 8 || right > stageW - 8 || bottom > stageH - 8) {
+            viewports.graph.fit();
           }
         } else {
           const left = viewports.graph.x + newPos.x * viewports.graph.scale;
@@ -1814,7 +2121,7 @@
       } else {
         viewports.graph.fit();
       }
-    } else if (forceFit) {
+    } else if (forceFit && !viewports.graph.fitted) {
       requestAnimationFrame(() => {
         if (gen === gs.renderGen) viewports.graph.fit();
       });
@@ -1823,6 +2130,7 @@
     renderGraphInspector();
     renderGraphMinimap();
     updateGraphSemanticZoom();
+    updateGraphViewportCulling(true);
   }
 
   function updateGraphSemanticZoom() {
@@ -1831,6 +2139,45 @@
     const scale = viewports.graph.scale;
     svg.classList.toggle("is-zoom-far", scale < 0.38);
     svg.classList.toggle("is-zoom-overview", scale < 0.2);
+  }
+
+  function updateGraphViewportCulling(force = false) {
+    const layout = state.graph.layout;
+    if (!layout || !layout.cullItems || layout.cullItems.length <= 80) return;
+    const vp = viewports.graph;
+    const stageW = vp.stageW;
+    const stageH = vp.stageH;
+    if (!stageW || !stageH || vp.scale <= 0) return;
+    const vx1 = -vp.x / vp.scale;
+    const vy1 = -vp.y / vp.scale;
+    const vx2 = vx1 + stageW / vp.scale;
+    const vy2 = vy1 + stageH / vp.scale;
+    const win = layout.cullWindow;
+    if (!force && win && vx1 >= win.x1 && vy1 >= win.y1 && vx2 <= win.x2 && vy2 <= win.y2) {
+      return;
+    }
+    const vw = vx2 - vx1;
+    const vh = vy2 - vy1;
+    const marginX = Math.max(240, vw * 0.5);
+    const marginY = Math.max(180, vh * 0.5);
+    const wx1 = vx1 - marginX;
+    const wy1 = vy1 - marginY;
+    const wx2 = vx2 + marginX;
+    const wy2 = vy2 + marginY;
+    layout.cullWindow = { x1: wx1, y1: wy1, x2: wx2, y2: wy2 };
+    const activeEl = document.activeElement;
+    const items = layout.cullItems;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const visible =
+        (item.maxX >= wx1 && item.minX <= wx2 && item.maxY >= wy1 && item.minY <= wy2) ||
+        item.el === activeEl;
+      const nextHidden = !visible;
+      if (nextHidden !== item.hidden) {
+        item.hidden = nextHidden;
+        item.el.classList.toggle("g-culled", nextHidden);
+      }
+    }
   }
 
   function renderGraphMinimap() {
@@ -1845,27 +2192,19 @@
       svg.replaceChildren();
       return;
     }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const pos of layout.nodePositions.values()) {
-      minX = Math.min(minX, pos.x);
-      minY = Math.min(minY, pos.y);
-      maxX = Math.max(maxX, pos.x + pos.width);
-      maxY = Math.max(maxY, pos.y + pos.height);
-    }
+    const b = layout.bounds;
     const pad = 24;
     const bounds = {
-      minX: minX - pad,
-      minY: minY - pad,
-      width: Math.max(100, maxX - minX + pad * 2),
-      height: Math.max(80, maxY - minY + pad * 2),
+      minX: b.x - pad,
+      minY: b.y - pad,
+      width: Math.max(100, b.width + pad * 2),
+      height: Math.max(80, b.height + pad * 2),
     };
     gs.minimapBounds = bounds;
     svg.setAttribute("viewBox", `${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`);
 
     const frag = document.createDocumentFragment();
+    const minimapNodeEls = new Map();
     for (const grpId of layout.sceneData.groupById.keys()) {
       const pos = layout.nodePositions.get(grpId);
       if (!pos) continue;
@@ -1885,20 +2224,33 @@
       if (!pos) continue;
       const isSelected = gs.selected?.type === "node" && gs.selected.key === leafId;
       const isAnchor = gs.focusOnly && gs.focusAnchor?.type === "node" && gs.focusAnchor.key === leafId;
-      frag.appendChild(
-        svgElement("rect", {
-          class: `minimap-node${isSelected ? " is-selected" : ""}${isAnchor ? " is-anchor" : ""}`,
-          x: pos.x,
-          y: pos.y,
-          width: pos.width,
-          height: pos.height,
-          rx: 4,
-        })
-      );
+      const rectEl = svgElement("rect", {
+        class: `minimap-node${isSelected ? " is-selected" : ""}${isAnchor ? " is-anchor" : ""}`,
+        x: pos.x,
+        y: pos.y,
+        width: pos.width,
+        height: pos.height,
+        rx: 4,
+      });
+      minimapNodeEls.set(leafId, rectEl);
+      frag.appendChild(rectEl);
     }
+    gs.minimapNodeEls = minimapNodeEls;
     frag.appendChild(svgElement("rect", { id: "graph-minimap-vp", class: "minimap-viewport", x: 0, y: 0, width: 0, height: 0 }));
     svg.replaceChildren(frag);
     updateGraphMinimapViewport();
+  }
+
+  function updateGraphMinimapSelection() {
+    const gs = state.graph;
+    const map = gs.minimapNodeEls;
+    if (!map) return;
+    const selKey = gs.selected?.type === "node" ? gs.selected.key : null;
+    const anchorKey = gs.focusOnly && gs.focusAnchor?.type === "node" ? gs.focusAnchor.key : null;
+    for (const [leafId, el] of map.entries()) {
+      el.classList.toggle("is-selected", leafId === selKey);
+      el.classList.toggle("is-anchor", leafId === anchorKey);
+    }
   }
 
   function updateGraphMinimapViewport() {
@@ -1910,14 +2262,14 @@
       if (box) box.hidden = true;
       return;
     }
-    const stageW = viewports.graph.stage?.clientWidth || 0;
-    const stageH = viewports.graph.stage?.clientHeight || 0;
+    const stageW = viewports.graph.stageW || 0;
+    const stageH = viewports.graph.stageH || 0;
     if (!stageW || !stageH) return;
     const worldW = bounds.width * viewports.graph.scale;
     const worldH = bounds.height * viewports.graph.scale;
     const overflows = worldW > stageW + 36 || worldH > stageH + 36;
     const shouldShow = gs.layout.sceneData.visibleLeafCount >= 18 || overflows;
-    box.hidden = !shouldShow;
+    if (box.hidden !== !shouldShow) box.hidden = !shouldShow;
     if (!shouldShow) return;
 
     const rawX = -viewports.graph.x / viewports.graph.scale;
@@ -1949,27 +2301,324 @@
     return Boolean(g.hover?.type === type && g.hover.key === key);
   }
 
-  function buildDocBlock(label, value, emptyText = "No description", kind = "") {
-    const cleaned = formatDocText(value);
-    const box = element("div", `compare-side${kind ? ` ${kind}` : ""}`);
-    box.appendChild(element("span", "detail-label", label));
-    box.appendChild(element("div", `doc-block${cleaned ? "" : " empty"}`, cleaned || emptyText));
+  // Diff rows are [tag, oldLine, newLine, text]; tag is " ", "-" or "+".
+  const DIFF_CONTEXT_LINES = 3;
+
+  function diffHunkAt(rows, start, end) {
+    const slice = rows.slice(start, end);
+    const side = (column) => {
+      const count = slice.filter((row) => row[column] !== null && row[column] !== undefined).length;
+      const first = slice.find((row) => row[column] !== null && row[column] !== undefined);
+      if (first) return { start: first[column], count };
+      // A side with no lines in the hunk is named by the line before it, as git does.
+      for (let i = start - 1; i >= 0; i -= 1) {
+        if (rows[i][column] !== null && rows[i][column] !== undefined) return { start: rows[i][column], count };
+      }
+      return { start: 0, count };
+    };
+    const before = side(1);
+    const after = side(2);
+    return { header: `@@ -${before.start},${before.count} +${after.start},${after.count} @@`, rows: slice };
+  }
+
+  function diffHunks(rows, context = DIFF_CONTEXT_LINES) {
+    const keep = new Array(rows.length).fill(false);
+    rows.forEach((row, index) => {
+      if (row[0] === " ") return;
+      const last = Math.min(rows.length - 1, index + context);
+      for (let i = Math.max(0, index - context); i <= last; i += 1) keep[i] = true;
+    });
+    const hunks = [];
+    let index = 0;
+    while (index < rows.length) {
+      if (!keep[index]) {
+        index += 1;
+        continue;
+      }
+      let end = index;
+      while (end < rows.length && keep[end]) end += 1;
+      hunks.push(diffHunkAt(rows, index, end));
+      index = end;
+    }
+    return hunks;
+  }
+
+  const PY_KEYWORDS = new Set([
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+    "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+    "or", "pass", "raise", "return", "try", "while", "with", "yield",
+  ]);
+  const PY_CONSTANTS = new Set(["True", "False", "None"]);
+  const PY_SELF = new Set(["self", "cls"]);
+  const PY_BUILTINS = new Set([
+    "abs", "all", "any", "bool", "bytes", "callable", "classmethod", "dict", "enumerate", "filter", "float",
+    "frozenset", "getattr", "hasattr", "isinstance", "issubclass", "iter", "len", "list", "map", "max", "min",
+    "next", "object", "open", "print", "property", "range", "repr", "reversed", "round", "set", "setattr",
+    "sorted", "staticmethod", "str", "sum", "super", "tuple", "zip",
+    "Exception", "KeyError", "RuntimeError", "TypeError", "ValueError",
+  ]);
+  const PY_NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
+  // Order matters: a quote or "#" is claimed by the first rule that matches at that offset, so a "#"
+  // inside a string never starts a comment. Triple-quoted strings may span lines and run to the end
+  // of the text when unterminated; single-line strings stop at the newline.
+  const PY_RULES = [
+    ["com", /#[^\n]*/y],
+    [
+      "str",
+      /[rRbBuUfF]{0,2}(?:"""(?:[^"\\]|\\[\s\S]|"(?!""))*(?:"""|$)|'''(?:[^'\\]|\\[\s\S]|'(?!''))*(?:'''|$)|"(?:[^"\\\n]|\\[\s\S])*"?|'(?:[^'\\\n]|\\[\s\S])*'?)/y,
+    ],
+    ["num", /0[xX][\da-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?/y],
+    ["name", new RegExp(PY_NAME, "uy")],
+    ["deco", new RegExp(String.raw`@[ \t]*${PY_NAME}(?:[ \t]*\.[ \t]*${PY_NAME})*`, "uy")],
+    [null, /\s+|[^a-zA-Z0-9_#@"'\\\s\u0080-\uffff]+|[\s\S]/y],
+  ];
+
+  function nameClass(word, previous) {
+    if (previous === "def") return "def";
+    if (previous === "class") return "class";
+    if (previous === ".") return null;
+    if (PY_KEYWORDS.has(word)) return "kw";
+    if (PY_CONSTANTS.has(word)) return "const";
+    if (PY_SELF.has(word)) return "self";
+    if (PY_BUILTINS.has(word)) return "builtin";
+    return null;
+  }
+
+  // Returns [className|null, text] tokens whose texts concatenate back to `source`; tokens may span lines.
+  function tokenizePython(source) {
+    const tokens = [];
+    let previous = "";
+    let pos = 0;
+    while (pos < source.length) {
+      for (const [kind, pattern] of PY_RULES) {
+        pattern.lastIndex = pos;
+        const match = pattern.exec(source);
+        if (!match || !match[0]) continue;
+        const text = match[0];
+        // "@" starts a decorator only as the first thing on its line; elsewhere it is matrix multiplication.
+        if (kind === "deco" && !/^[ \t]*$/.test(source.slice(source.lastIndexOf("\n", pos - 1) + 1, pos))) continue;
+        const cls = kind === "name" ? nameClass(text, previous) : kind;
+        const last = tokens[tokens.length - 1];
+        if (!cls && last && !last[0]) last[1] += text;
+        else tokens.push([cls, text]);
+        if (!/^\s+$/.test(text)) previous = text;
+        pos += text.length;
+        break;
+      }
+    }
+    return tokens;
+  }
+
+  function splitTokenLines(tokens) {
+    const lines = [[]];
+    for (const [cls, text] of tokens) {
+      text.split("\n").forEach((part, index) => {
+        if (index) lines.push([]);
+        if (part) lines[lines.length - 1].push([cls, part]);
+      });
+    }
+    return lines;
+  }
+
+  // A triple-quoted string can open on a context line and close on a changed one, so each side is
+  // tokenized as one text and its lines are handed back to rows. Each row maps to
+  // [baseTokens, currentTokens], null on a side the row is not on, so a context row keeps the
+  // base side's tokens for the base column. Keyed by row object so hunk slices and split pairs
+  // find their tokens.
+  const syntaxTokenCache = new WeakMap();
+
+  function syntaxTokens(rows) {
+    const cached = syntaxTokenCache.get(rows);
+    if (cached) return cached;
+    const sideLines = (column) =>
+      splitTokenLines(tokenizePython(rows.filter((row) => typeof row[column] === "number").map((row) => row[3]).join("\n")));
+    const base = sideLines(1);
+    const current = sideLines(2);
+    const byRow = new Map();
+    let baseIndex = 0;
+    let currentIndex = 0;
+    for (const row of rows) {
+      const baseLine = typeof row[1] === "number" ? base[baseIndex++] : null;
+      const currentLine = typeof row[2] === "number" ? current[currentIndex++] : null;
+      byRow.set(row, [baseLine, currentLine]);
+    }
+    syntaxTokenCache.set(rows, byRow);
+    return byRow;
+  }
+
+  // The Row each rendered line text shows, so a selection over the text can be read back as rows.
+  const diffTextRows = new WeakMap();
+
+  function diffTextElement(row, tokens) {
+    const node = element("span", "diff-text", tokens ? undefined : row[3]);
+    for (const [cls, part] of tokens || []) {
+      node.appendChild(cls ? element("span", `tok-${cls}`, part) : document.createTextNode(part));
+    }
+    diffTextRows.set(node, row);
+    return node;
+  }
+
+  const DIFF_ROW_KIND = { " ": "ctx", "-": "del", "+": "add" };
+
+  function diffRowElement(row, gutter, tokens) {
+    const tag = row[0];
+    const line = element("div", `diff-row ${DIFF_ROW_KIND[tag]}`);
+    if (gutter) {
+      line.append(element("span", "diff-no", row[1] ?? ""), element("span", "diff-no", row[2] ?? ""));
+    }
+    const sideTokens = tokens?.get(row)?.[tag === "-" ? 0 : 1];
+    line.append(element("span", "diff-sign", tag === " " ? "" : tag), diffTextElement(row, sideTokens));
+    return line;
+  }
+
+  // One side of a split row: `column` is the Row index of this side's line number, 1 for base and
+  // 2 for current. `row` is null where the other side has a line this side lacks.
+  function diffHalfElement(row, column, gutter, tokens) {
+    const half = element("div", `diff-half ${row ? DIFF_ROW_KIND[row[0]] : "empty"}`);
+    if (!row) return half;
+    if (gutter) half.appendChild(element("span", "diff-no", row[column]));
+    half.append(
+      element("span", "diff-sign", row[0] === " " ? "" : row[0]),
+      diffTextElement(row, tokens?.get(row)?.[column - 1])
+    );
+    return half;
+  }
+
+  // Pairs rows into [base, current] lines. A context row sits on both sides; within a run of "-"
+  // rows followed by a run of "+" rows the two runs pair in order and leftovers face an empty cell.
+  function splitPairs(rows) {
+    const pairs = [];
+    let index = 0;
+    while (index < rows.length) {
+      if (rows[index][0] === " ") {
+        pairs.push([rows[index], rows[index]]);
+        index += 1;
+        continue;
+      }
+      const removed = [];
+      const added = [];
+      while (index < rows.length && rows[index][0] === "-") removed.push(rows[index++]);
+      while (index < rows.length && rows[index][0] === "+") added.push(rows[index++]);
+      for (let i = 0; i < Math.max(removed.length, added.length); i += 1) {
+        pairs.push([removed[i] ?? null, added[i] ?? null]);
+      }
+    }
+    return pairs;
+  }
+
+  function appendDiffRows(body, rows, layout, gutter, tokens) {
+    if (layout !== "split") {
+      for (const row of rows) body.appendChild(diffRowElement(row, gutter, tokens));
+      return;
+    }
+    for (const [base, current] of splitPairs(rows)) {
+      const pair = element("div", "diff-pair");
+      pair.append(diffHalfElement(base, 1, gutter, tokens), diffHalfElement(current, 2, gutter, tokens));
+      body.appendChild(pair);
+    }
+  }
+
+  // `kind` "source" shows file line numbers and Python colors. "prose" rows such as docstring
+  // diffs show neither: their numbers count from the docstring's first line and would mislead.
+  function renderDiffRows(rows, { view = "full", layout = "inline", kind = "source" } = {}) {
+    const gutter = kind === "source";
+    const box = element("div", `diff-view${layout === "split" ? " diff-split" : ""}${gutter ? "" : " diff-prose"}`);
+    const body = element("div", "diff-body");
+    const widest = rows.reduce((max, row) => Math.max(max, Number(row[1]) || 0, Number(row[2]) || 0), 0);
+    box.style.setProperty("--diff-gutter", `${String(widest).length + 1}ch`);
+    const tokens = gutter ? syntaxTokens(rows) : null;
+    if (view === "hunks") {
+      const hunks = diffHunks(rows);
+      if (!hunks.length) body.appendChild(element("div", "diff-empty", "No changed lines."));
+      for (const hunk of hunks) {
+        body.appendChild(element("div", "diff-hunk-head", hunk.header));
+        appendDiffRows(body, hunk.rows, layout, gutter, tokens);
+      }
+    } else {
+      appendDiffRows(body, rows, layout, gutter, tokens);
+    }
+    box.appendChild(body);
     return box;
+  }
+
+  function symbolChangeSummary(counts) {
+    return [
+      ["+", counts.added],
+      ["~", counts.modified],
+      ["−", counts.removed],
+    ]
+      .filter(([, count]) => count)
+      .map(([sign, count]) => `${sign}${count}`)
+      .join(" ");
+  }
+
+  // Appends one labelled description. `change` is null for an unchanged description; otherwise the
+  // description is a button titled `change.hint` that opens `change.dialog` in the diff popup.
+  function appendDescription(box, label, text, change = null) {
+    const doc = formatDocText(text);
+    box.appendChild(element("div", "detail-label", label));
+    if (!change) {
+      box.appendChild(element("div", `doc-block${doc ? "" : " empty"}`, doc || "No description"));
+      return;
+    }
+    const button = element("button", `doc-block doc-change${doc ? "" : " empty"}`);
+    button.type = "button";
+    button.title = change.hint;
+    button.append(element("span", "symbol-badge modified", "Changed"), element("span", "doc-change-text", doc || "No description"));
+    button.addEventListener("click", () => openDiffDialog(change.dialog));
+    box.appendChild(button);
+  }
+
+  // Shows the module's description as the compared side has it: the current one, or the base one
+  // for a removed module.
+  function appendModuleDoc(box, node, label = "Module docstring") {
+    const rows = state.model.compare ? node?.diff?.doc : null;
+    const change = Array.isArray(rows)
+      ? {
+          hint: `Show the docstring diff against ${state.payload.baseLabel}`,
+          dialog: {
+            title: "Module docstring",
+            path: node.path,
+            status: node.status,
+            subjects: [{ key: "doc", label: "Docstring", kind: "prose", rows }],
+            active: "doc",
+          },
+        }
+      : null;
+    appendDescription(box, label, (node?.current || node?.base)?.doc, change);
   }
 
   function isPrivateSymbol(name) {
     return name.split(".").some((seg) => seg.startsWith("_"));
   }
 
-  function renderSymbolList(title, nodeData, highlightQuery = "") {
+  const SYMBOL_STATUS_LABEL = { added: "Added", modified: "Modified", removed: "Removed" };
+
+  // A small coloured line naming the symbol kind; async kinds share the colour of their sync kind.
+  function symbolKindLabel(kind) {
+    return element("span", `symbol-kind kind-${kind.replace(/^async /, "")}`, kind);
+  }
+
+  // Lists the symbols of `node`. When the module has change data, the list holds both sides' symbols,
+  // and changed ones float above unchanged ones and open their change in the popup. An unchanged
+  // symbol opens its current source, which only a served viewer can fetch; an export has no source
+  // for it, so its row stays plain.
+  function renderSymbolList(title, node, highlightQuery = "") {
     const wrap = element("div", "compare-side");
-    const syms = asRecord(nodeData?.symbols);
+    const diff = state.model.compare ? node.diff : null;
+    const current = asRecord(node.current?.symbols);
+    const syms = diff ? { ...asRecord(node.base?.symbols), ...current } : asRecord((node.current || node.base)?.symbols);
+    const changes = asRecord(diff?.symbols);
+    const statusOf = (name) => (diff ? asRecord(changes[name]).status || "same" : "same");
     const hq = highlightQuery.trim().toLocaleLowerCase();
     const isMatch = (name) => Boolean(hq && name.toLocaleLowerCase().includes(hq));
     const names = Object.keys(syms).sort((a, b) => {
       const am = isMatch(a) ? 0 : 1;
       const bm = isMatch(b) ? 0 : 1;
       if (am !== bm) return am - bm;
+      const ac = statusOf(a) === "same" ? 1 : 0;
+      const bc = statusOf(b) === "same" ? 1 : 0;
+      if (ac !== bc) return ac - bc;
       const ap = isPrivateSymbol(a) ? 1 : 0;
       const bp = isPrivateSymbol(b) ? 1 : 0;
       if (ap !== bp) return ap - bp;
@@ -1979,6 +2628,19 @@
       return a.localeCompare(b, "en");
     });
     wrap.appendChild(element("span", "detail-label", names.length ? `${title} (${names.length})` : title));
+    if (diff) {
+      const counts = countSymbolChanges({ symbols: changes });
+      const total = counts.added + counts.modified + counts.removed;
+      wrap.appendChild(
+        element(
+          "span",
+          `change-pill ${packageCardStatus(counts)}`,
+          total
+            ? `+${counts.added} added · ~${counts.modified} modified · −${counts.removed} removed`
+            : "No symbol changes"
+        )
+      );
+    }
     const list = element("div", "symbol-list");
     const drawRows = (limit) => {
       list.replaceChildren();
@@ -1988,9 +2650,33 @@
       }
       for (const name of names.slice(0, limit)) {
         const info = asRecord(syms[name]);
-        const row = element("div", `symbol-row${isMatch(name) ? " is-match" : ""}`);
-        const left = element("div");
-        left.appendChild(element("span", "symbol-name", name));
+        const status = statusOf(name);
+        const changed = status !== "same";
+        const clickable = changed || (!state.isStatic && name in current);
+        const row = element(
+          clickable ? "button" : "div",
+          `symbol-row${changed ? ` is-${status}` : ""}${isMatch(name) ? " is-match" : ""}`
+        );
+        if (clickable) {
+          row.type = "button";
+          row.title = changed ? "Show the change in a popup" : "Show the source in a popup";
+          row.addEventListener("click", () => (changed ? openSymbolDiff(node, name) : openSymbolSource(node, name)));
+        }
+        // A <button> may hold phrasing content only, so clickable rows nest spans.
+        const left = element(clickable ? "span" : "div", clickable ? "symbol-main" : "");
+        const kind = asText(info.kind);
+        if (kind) left.appendChild(symbolKindLabel(kind));
+        const nameEl = element("span", "symbol-name", name);
+        if (changed) {
+          const head = element("span", "symbol-title");
+          head.append(nameEl, element("span", `symbol-badge ${status}`, SYMBOL_STATUS_LABEL[status]));
+          if (Array.isArray(asRecord(changes[name]).docRows)) {
+            head.appendChild(element("span", "symbol-badge modified", "Docstring changed"));
+          }
+          left.appendChild(head);
+        } else {
+          left.appendChild(nameEl);
+        }
         const symDoc = formatDocText(info.doc);
         if (symDoc) left.appendChild(element("span", "symbol-doc", symDoc));
         row.append(left, element("span", "symbol-line", info.line ? `L${info.line}` : ""));
@@ -2003,7 +2689,7 @@
         list.appendChild(moreBtn);
       }
     };
-    drawRows(40);
+    drawRows(Math.max(40, names.filter((name) => statusOf(name) !== "same").length));
     wrap.appendChild(list);
     return wrap;
   }
@@ -2136,8 +2822,6 @@
       }
       if (leaf?.kind === "file") {
         const node = leaf.node;
-        const current = node.current;
-        const before = node.base;
         const box = element("div");
         box.appendChild(makeKicker(node.isTest ? "TEST MODULE" : "PYTHON MODULE", isPreview));
         box.appendChild(element("h3", "inspector-title", node.path));
@@ -2161,24 +2845,7 @@
         box.appendChild(actions);
 
         box.appendChild(element("div", "inspector-rule"));
-        if (state.model.compare && current && before && stableStringify(current.doc) !== stableStringify(before.doc)) {
-          const grid = element("div", "compare-grid");
-          grid.append(
-            buildDocBlock("Current description", asText(current.doc), "No description", "current"),
-            buildDocBlock(`${state.payload.baseLabel} description`, asText(before.doc), "No baseline description", "before")
-          );
-          box.appendChild(grid);
-        } else {
-          const fileDoc = formatDocText((current || before)?.doc);
-          box.appendChild(element("div", "detail-label", "Module docstring"));
-          box.appendChild(
-            element(
-              "div",
-              `doc-block${fileDoc ? "" : " empty"}`,
-              fileDoc || "No description"
-            )
-          );
-        }
+        appendModuleDoc(box, node);
 
         const visibleEdge = (e, otherPath) => {
           if (gs.hideTypeOnly && e.typeOnly) return false;
@@ -2186,11 +2853,11 @@
           if (gs.hideTests && otherNode?.isTest) return false;
           return true;
         };
-        const downstream = state.model.edges.filter(
-          (e) => e.source === node.path && visibleEdge(e, e.target)
+        const downstream = (state.model.outgoingByPath?.get(node.path) || []).filter((e) =>
+          visibleEdge(e, e.target)
         );
-        const upstream = state.model.edges.filter(
-          (e) => e.target === node.path && visibleEdge(e, e.source)
+        const upstream = (state.model.incomingByPath?.get(node.path) || []).filter((e) =>
+          visibleEdge(e, e.source)
         );
         box.appendChild(element("div", "inspector-rule"));
         const depWrap = element("div", "compare-grid");
@@ -2203,19 +2870,7 @@
         box.appendChild(element("div", "inspector-rule"));
         const symWrap = element("div", "compare-grid");
         const hq = isGraphSelected("node", leaf.id) ? gs.highlightQuery : "";
-        if (
-          state.model.compare &&
-          current &&
-          before &&
-          stableStringify(current.symbols) !== stableStringify(before.symbols)
-        ) {
-          symWrap.append(
-            renderSymbolList("Current symbols", current, hq),
-            renderSymbolList(`${state.payload.baseLabel} symbols`, before, hq)
-          );
-        } else {
-          symWrap.appendChild(renderSymbolList("Symbols", current || before, hq));
-        }
+        symWrap.appendChild(renderSymbolList("Symbols", node, hq));
         box.appendChild(symWrap);
         root.replaceChildren(box);
         return;
@@ -2256,24 +2911,8 @@
           box.appendChild(tags);
         }
 
-        const targetRec = state.model.nodeByPath.get(edge.target);
-        const tCur = targetRec?.current;
-        const tBase = targetRec?.base;
         box.appendChild(element("div", "inspector-rule"));
-        if (state.model.compare && (tCur || tBase) && asText(tCur?.doc) !== asText(tBase?.doc)) {
-          const grid = element("div", "compare-grid");
-          grid.append(
-            buildDocBlock("Target module · current", asText(tCur?.doc), "No description", "current"),
-            buildDocBlock(`Target module · ${state.payload.baseLabel}`, asText(tBase?.doc), "No baseline description", "before")
-          );
-          box.appendChild(grid);
-        } else {
-          const targetDoc = formatDocText(tCur?.doc || tBase?.doc);
-          box.appendChild(element("div", "detail-label", "Target module docstring"));
-          box.appendChild(
-            element("div", `doc-block${targetDoc ? "" : " empty"}`, targetDoc || "No description")
-          );
-        }
+        appendModuleDoc(box, state.model.nodeByPath.get(edge.target), "Target module docstring");
       } else {
         box.appendChild(element("div", "inspector-rule"));
         box.appendChild(element("div", "detail-label", `Included imports (${bundle.items.length})`));
@@ -2298,6 +2937,375 @@
       }
       root.replaceChildren(box);
     }
+  }
+
+  // View and layout are remembered for the session so reopening the popup keeps the reader's choice.
+  let diffDialogView = "full";
+  let diffDialogLayout = "inline";
+  // What the open popup shows: { title, kind?, path, status?, sides?, subjects: [{ key, label, kind, rows }],
+  // active, message? }. `kind` is the symbol kind shown above the title. `status` is left out where nothing
+  // is compared. `sides` names what the rows compare. `message` replaces the rows while they load or fail.
+  let diffDialog = null;
+  const DEFAULT_DIFF_SIDES = { base: "Base", current: "Current" };
+
+  function rowLineRange(rows, column) {
+    let first = Infinity;
+    let last = -Infinity;
+    for (let i = 0; i < rows.length; i += 1) {
+      const value = rows[i][column];
+      if (typeof value === "number") {
+        if (value < first) first = value;
+        if (value > last) last = value;
+      }
+    }
+    if (first === Infinity) return null;
+    return first === last ? `L${first}` : `L${first}–${last}`;
+  }
+
+  // A drag over source lines reads the lines of one side. The point where the drag starts decides
+  // the side: the split half it starts in, or in inline the base side only on a removed line.
+  const DIFF_SIDE_COLUMN = { base: 1, current: 2 };
+
+  function diffSideAt(el) {
+    const half = el.closest(".diff-half");
+    if (half) return half.previousElementSibling ? "current" : "base";
+    return el.closest(".diff-row.del") ? "base" : "current";
+  }
+
+  // True when `range` takes at least one character of the line text `el`, or `el` is a blank line
+  // strictly inside it. A drag that stops at the start of a line does not take that line.
+  function rangeTakesLine(range, el) {
+    const line = document.createRange();
+    line.selectNodeContents(el);
+    if (range.compareBoundaryPoints(Range.START_TO_END, line) <= 0) return false;
+    if (range.compareBoundaryPoints(Range.END_TO_START, line) >= 0) return false;
+    if (!el.textContent) return true;
+    if (range.compareBoundaryPoints(Range.START_TO_START, line) > 0) line.setStart(range.startContainer, range.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, line) < 0) line.setEnd(range.endContainer, range.endOffset);
+    return line.toString() !== "";
+  }
+
+  // The popup's selection as lines of one side: { side, taken, lines, forward }. `taken` counts the
+  // line texts the selection takes on that side; `lines` keeps those whose Row has a line number
+  // there, in display order. Null unless the selection starts in a source diff and takes a line.
+  function readDiffSelection() {
+    const selection = window.getSelection();
+    const view = $("diff-dialog-body").querySelector(".diff-view");
+    if (!view || view.classList.contains("diff-prose") || selection.isCollapsed) return null;
+    if (!view.contains(selection.anchorNode)) return null;
+    const anchor = selection.anchorNode.nodeType === Node.ELEMENT_NODE ? selection.anchorNode : selection.anchorNode.parentElement;
+    const side = view.dataset.side || diffSideAt(anchor);
+    const split = view.classList.contains("diff-split");
+    const range = selection.getRangeAt(0);
+    const taken = [];
+    for (const el of view.querySelectorAll(".diff-text")) {
+      if (split && diffSideAt(el) !== side) continue;
+      if (range.intersectsNode(el) && rangeTakesLine(range, el)) taken.push(el);
+    }
+    const lines = taken.filter((el) => typeof diffTextRows.get(el)[DIFF_SIDE_COLUMN[side]] === "number");
+    if (!lines.length) return null;
+    const forward = range.endContainer === selection.focusNode && range.endOffset === selection.focusOffset;
+    return { side, taken: taken.length, lines, forward };
+  }
+
+  function diffSelectionCode(picked) {
+    return picked.lines.map((el) => diffTextRows.get(el)[3]).join("\n");
+  }
+
+  // Claude Code reads `@path#L5-10` as lines 5-10 of a file under its working directory
+  // (https://code.claude.com/docs/en/jetbrains.md). A base line is not in the working tree, so it is
+  // named in git's `<commit>:<path>` form, and has no name when the base is not a commit.
+  function diffSelectionReference(picked) {
+    const col = DIFF_SIDE_COLUMN[picked.side];
+    let first = Infinity;
+    let last = -Infinity;
+    for (const el of picked.lines) {
+      const n = diffTextRows.get(el)[col];
+      if (n < first) first = n;
+      if (n > last) last = n;
+    }
+    const lines = first === last ? `L${first}` : `L${first}-${last}`;
+    if (picked.side === "current") return `@${diffDialog.path}#${lines}`;
+    return state.payload.baseCommit ? `${state.payload.baseCommit}:${diffDialog.path}#${lines}` : "";
+  }
+
+  // Writes text to the clipboard. The async API can be missing or refused on file:// pages; then a
+  // selected textarea and execCommand stand in. The textarea goes inside `host` because a modal
+  // dialog makes the rest of the page inert, and the reader's selection is put back afterwards.
+  async function copyText(text, host) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const selection = window.getSelection();
+      const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index));
+      const area = element("textarea", "clipboard-proxy");
+      area.value = text;
+      host.appendChild(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      selection.removeAllRanges();
+      ranges.forEach((range) => selection.addRange(range));
+      return copied;
+    }
+  }
+
+  // Floating toolbar that copies the selected lines; built by bindDiffDialog.
+  let diffCopyBar = null;
+
+  function buildDiffCopyBar() {
+    const bar = element("div", "diff-copy-bar");
+    bar.hidden = true;
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "Copy selected lines");
+    const reference = element("button", "diff-copy-btn");
+    reference.append(element("span", "diff-copy-label", "Copy ref"), element("code", "diff-copy-ref"));
+    const code = element("button", "diff-copy-btn");
+    code.append(element("span", "diff-copy-label", "Copy code"));
+    // Pressing a button must not move the reader's selection.
+    bar.addEventListener("mousedown", (event) => event.preventDefault());
+    for (const button of [reference, code]) {
+      button.type = "button";
+      const label = button.querySelector(".diff-copy-label");
+      button.dataset.label = label.textContent;
+      let timer = 0;
+      button.addEventListener("click", async () => {
+        label.textContent = (await copyText(button.dataset.text, bar)) ? "Copied" : "Copy failed";
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          label.textContent = button.dataset.label;
+        }, 1200);
+      });
+    }
+    bar.append(reference, code);
+    return bar;
+  }
+
+  function hideDiffCopyBar() {
+    if (diffCopyBar) diffCopyBar.hidden = true;
+  }
+
+  // Shows the toolbar beside the end of the selection, at `pointerX` when the drag ended there.
+  function showDiffCopyBar(pointerX) {
+    const picked = readDiffSelection();
+    if (!picked) {
+      hideDiffCopyBar();
+      return;
+    }
+    const [reference, code] = diffCopyBar.children;
+    for (const button of diffCopyBar.children) button.querySelector(".diff-copy-label").textContent = button.dataset.label;
+    reference.dataset.text = diffSelectionReference(picked);
+    reference.hidden = !reference.dataset.text;
+    reference.querySelector(".diff-copy-ref").textContent = reference.dataset.text;
+    code.dataset.text = diffSelectionCode(picked);
+    diffCopyBar.hidden = false;
+
+    const box = diffCopyBar.parentElement.getBoundingClientRect();
+    const end = (picked.forward ? picked.lines[picked.lines.length - 1] : picked.lines[0]).getBoundingClientRect();
+    const top = picked.forward ? end.bottom + 6 : end.top - diffCopyBar.offsetHeight - 6;
+    const left = pointerX ?? end.left;
+    diffCopyBar.style.top = `${clamp(top - box.top, 8, box.height - diffCopyBar.offsetHeight - 8)}px`;
+    diffCopyBar.style.left = `${clamp(left - box.left, 8, box.width - diffCopyBar.offsetWidth - 8)}px`;
+  }
+
+  function drawDiffDialog() {
+    hideDiffCopyBar();
+    const subject = diffDialog.subjects.find((item) => item.key === diffDialog.active) || diffDialog.subjects[0];
+    const tabs = $("diff-dialog-tabs");
+    tabs.hidden = diffDialog.subjects.length < 2;
+    tabs.replaceChildren(
+      ...diffDialog.subjects.map((item) => {
+        const tab = element("button", "seg-btn", item.label);
+        tab.type = "button";
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", String(item === subject));
+        tab.addEventListener("click", () => {
+          diffDialog.active = item.key;
+          drawDiffDialog();
+        });
+        return tab;
+      })
+    );
+
+    const rows = subject.rows;
+    const sides = diffDialog.sides || DEFAULT_DIFF_SIDES;
+    // Rows with no added or removed line are one side's text, such as an unchanged symbol's source:
+    // the view and layout choices change nothing there, so they are hidden and the text shown whole.
+    const compared = rows.some((row) => row[0] !== " ");
+    const view = compared ? diffDialogView : "full";
+    const layout = compared ? diffDialogLayout : "inline";
+    document.querySelector(".diff-dialog-controls").hidden = !compared;
+    const meta = diffDialog.status ? [element("span", `change-pill ${diffDialog.status}`, statusLabel(diffDialog.status))] : [];
+    const body = $("diff-dialog-body");
+    const bar = document.querySelector(".diff-dialog-bar");
+    if (diffDialog.message) {
+      $("diff-dialog-meta").replaceChildren(...meta);
+      // Without a status pill the bar would be an empty strip above the message.
+      bar.hidden = !meta.length;
+      body.replaceChildren(element("div", "diff-empty", diffDialog.message));
+      return;
+    }
+    bar.hidden = false;
+    if (!compared) {
+      const range = rowLineRange(rows, 2);
+      if (range) meta.push(element("span", "diff-dialog-lines", `${sides.current} ${range}`));
+    } else if (subject.kind === "source") {
+      const before = rowLineRange(rows, 1);
+      const after = rowLineRange(rows, 2);
+      const lines = [before && `${sides.base} ${before}`, after && `${sides.current} ${after}`].filter(Boolean).join(" → ");
+      meta.push(element("span", "diff-dialog-lines", lines));
+    } else {
+      // Prose line numbers count within the description, so only the side names are shown.
+      meta.push(element("span", "diff-dialog-lines", `${sides.base} → ${sides.current}`));
+    }
+    if (compared) {
+      meta.push(
+        element("span", "diff-count add", `+${rows.filter((row) => row[0] === "+").length}`),
+        element("span", "diff-count del", `−${rows.filter((row) => row[0] === "-").length}`)
+      );
+    }
+    $("diff-dialog-meta").replaceChildren(...meta);
+
+    const rendered = renderDiffRows(rows, { view, layout, kind: subject.kind });
+    rendered.classList.toggle("diff-plain", !compared);
+    body.replaceChildren(rendered);
+    body.scrollTop = 0;
+    body.scrollLeft = 0;
+    document.querySelectorAll("[data-dialog-view]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.dialogView === diffDialogView));
+    });
+    document.querySelectorAll("[data-dialog-layout]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.dialogLayout === diffDialogLayout));
+    });
+  }
+
+  function openDiffDialog(description) {
+    diffDialog = description;
+    const title = $("diff-dialog-title");
+    title.replaceChildren(description.title);
+    if (description.kind) title.prepend(symbolKindLabel(description.kind));
+    $("diff-dialog-path").textContent = description.path;
+    drawDiffDialog();
+    const dialog = $("diff-dialog");
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function openSymbolDiff(node, name) {
+    const entry = asRecord(asRecord(node.diff?.symbols)[name]);
+    const subjects = [{ key: "source", label: "Source", kind: "source", rows: Array.isArray(entry.rows) ? entry.rows : [] }];
+    if (Array.isArray(entry.docRows)) subjects.push({ key: "doc", label: "Docstring", kind: "prose", rows: entry.docRows });
+    const kind = asText(asRecord(asRecord(node.current?.symbols)[name] || asRecord(node.base?.symbols)[name]).kind);
+    openDiffDialog({ title: name, kind, path: node.path, status: asText(entry.status, "modified"), subjects, active: "source" });
+  }
+
+  // Current source rows of unchanged symbols, keyed by path, symbol and the module hash the server read
+  // them at. The viewer looks rows up by the hash its own scan holds, so an edited module fetches again.
+  const SYMBOL_SOURCE_CACHE_MAX = 100;
+  const symbolSourceCache = new Map();
+  const SYMBOL_SOURCE_ERRORS = {
+    404: "This symbol is not in the current scan. Open it again after the view refreshes.",
+    409: "The file changed after the scan. Open it again in a moment.",
+  };
+
+  async function openSymbolSource(node, name) {
+    const symbol = asRecord(asRecord(node.current?.symbols)[name]);
+    const sourceDialog = (rows, message) => ({
+      title: name,
+      kind: asText(symbol.kind),
+      path: node.path,
+      status: state.model.compare ? "same" : null,
+      subjects: [{ key: "source", label: "Source", kind: "source", rows }],
+      active: "source",
+      message,
+    });
+    const cacheKey = JSON.stringify([node.path, name, asText(node.current?.hash)]);
+    const cached = symbolSourceCache.get(cacheKey);
+    if (cached) {
+      symbolSourceCache.delete(cacheKey);
+      symbolSourceCache.set(cacheKey, cached);
+      openDiffDialog(sourceDialog(cached));
+      return;
+    }
+    const loading = sourceDialog([], "Loading source…");
+    openDiffDialog(loading);
+    // The reader may close the popup or open another symbol before the answer arrives.
+    const stillWaiting = () => diffDialog === loading && $("diff-dialog").open;
+    try {
+      const query = new URLSearchParams({ path: node.path, symbol: name });
+      const response = await fetch(`./symbol.json?${query}`, { cache: "no-store" });
+      if (!response.ok) {
+        loading.message = SYMBOL_SOURCE_ERRORS[response.status] || `Could not load the source (HTTP ${response.status}).`;
+      } else {
+        const data = await response.json();
+        const key = JSON.stringify([node.path, name, asText(data.hash)]);
+        if (symbolSourceCache.has(key)) symbolSourceCache.delete(key);
+        symbolSourceCache.set(key, data.rows);
+        if (symbolSourceCache.size > SYMBOL_SOURCE_CACHE_MAX) {
+          symbolSourceCache.delete(symbolSourceCache.keys().next().value);
+        }
+        if (stillWaiting()) openDiffDialog(sourceDialog(data.rows));
+        return;
+      }
+    } catch (error) {
+      loading.message = `Could not load the source. ${asText(error?.message)}`;
+    }
+    if (stillWaiting()) drawDiffDialog();
+  }
+
+  function bindDiffDialog() {
+    const dialog = $("diff-dialog");
+    $("diff-dialog-close").addEventListener("click", () => dialog.close());
+    // The dialog fills its own box, so a click whose target is the dialog itself hit the backdrop.
+    // The press must start there too: a text drag that ends outside the box also clicks the dialog.
+    let pressedBackdrop = false;
+    dialog.addEventListener("mousedown", (event) => {
+      pressedBackdrop = event.target === dialog;
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog && pressedBackdrop) dialog.close();
+    });
+    document.querySelectorAll("[data-dialog-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        diffDialogView = btn.dataset.dialogView;
+        drawDiffDialog();
+      });
+    });
+    document.querySelectorAll("[data-dialog-layout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        diffDialogLayout = btn.dataset.dialogLayout;
+        drawDiffDialog();
+      });
+    });
+
+    diffCopyBar = buildDiffCopyBar();
+    dialog.appendChild(diffCopyBar);
+    const body = $("diff-dialog-body");
+    body.addEventListener("mousedown", (event) => {
+      hideDiffCopyBar();
+      const view = body.querySelector(".diff-view");
+      if (view && !view.classList.contains("diff-prose")) view.dataset.side = diffSideAt(event.target);
+    });
+    // The toolbar stays where it was placed, so it leaves once the lines scroll away from it.
+    body.addEventListener("scroll", hideDiffCopyBar);
+    dialog.addEventListener("close", hideDiffCopyBar);
+    document.addEventListener("mouseup", (event) => {
+      if (dialog.open && !diffCopyBar.contains(event.target)) showDiffCopyBar(event.clientX);
+    });
+    document.addEventListener("keyup", (event) => {
+      if (dialog.open && (event.shiftKey || event.key === "Shift")) showDiffCopyBar();
+    });
+    document.addEventListener("selectionchange", () => {
+      if (dialog.open && window.getSelection().isCollapsed) hideDiffCopyBar();
+    });
+    // Copying a drag over several lines gives that side's lines whole, instead of the browser's
+    // text, which mixes base and current lines.
+    document.addEventListener("copy", (event) => {
+      const picked = readDiffSelection();
+      if (!picked || picked.taken < 2) return;
+      event.clipboardData.setData("text/plain", diffSelectionCode(picked));
+      event.preventDefault();
+    });
   }
 
   function setFocusAnchor(item) {
@@ -2471,52 +3479,51 @@
     const gs = state.graph;
     if (!q || !state.model) return [];
     const results = [];
+    const indexMap = state.model.searchIndex;
     for (const node of state.model.nodes) {
       if (gs.drillPath && !(node.path === `${gs.drillPath}.py` || node.path.startsWith(`${gs.drillPath}/`))) {
         continue;
       }
-      const lowerPath = node.path.toLocaleLowerCase();
-      const fileName = lowerPath.split("/").pop() || lowerPath;
-      const stem = fileName.endsWith(".py") ? fileName.slice(0, -3) : fileName;
-      const syms = Object.keys(asRecord((node.current || node.base)?.symbols));
-      let matchedSym = "";
-      let symRank = 99;
-      for (const s of syms) {
-        const sl = s.toLocaleLowerCase();
-        if (sl === q) {
-          matchedSym = s;
-          symRank = 4;
-          break;
-        }
-        if (sl.startsWith(q) && symRank > 4.5) {
-          matchedSym = s;
-          symRank = 4.5;
-        } else if (sl.includes(q) && symRank > 5) {
-          matchedSym = s;
-          symRank = 5;
-        }
-      }
-      const docLower = asText((node.current || node.base)?.doc).toLocaleLowerCase();
+      const entry = indexMap?.get(node.path);
+      if (!entry) continue;
       let rank = 99;
       let reason = "";
-      if (stem === q || fileName === q) {
+      if (entry.stem === q || entry.fileName === q) {
         rank = 0;
         reason = "Exact file name";
-      } else if (fileName.startsWith(q)) {
+      } else if (entry.fileName.startsWith(q)) {
         rank = 1;
         reason = "File name";
-      } else if (fileName.includes(q)) {
+      } else if (entry.fileName.includes(q)) {
         rank = 2;
         reason = "File name";
-      } else if (lowerPath.includes(q)) {
+      } else if (entry.lowerPath.includes(q)) {
         rank = 3;
         reason = "Path";
-      } else if (matchedSym) {
-        rank = symRank;
-        reason = `Symbol: ${matchedSym}`;
-      } else if (docLower.includes(q)) {
-        rank = 6;
-        reason = "Docstring";
+      } else {
+        let matchedSym = "";
+        let symRank = 99;
+        for (const s of entry.syms) {
+          if (s.lower === q) {
+            matchedSym = s.name;
+            symRank = 4;
+            break;
+          }
+          if (s.lower.startsWith(q) && symRank > 4.5) {
+            matchedSym = s.name;
+            symRank = 4.5;
+          } else if (s.lower.includes(q) && symRank > 5) {
+            matchedSym = s.name;
+            symRank = 5;
+          }
+        }
+        if (matchedSym) {
+          rank = symRank;
+          reason = `Symbol: ${matchedSym}`;
+        } else if (entry.docLower.includes(q)) {
+          rank = 6;
+          reason = "Docstring";
+        }
       }
       if (rank >= 99) continue;
       const isHiddenTest = Boolean(gs.hideTests && node.isTest);
@@ -2535,6 +3542,21 @@
     $("search").setAttribute("aria-expanded", "false");
     state.graph.searchMatches = [];
     state.graph.searchIndex = -1;
+  }
+
+  function updateSearchSelection() {
+    const box = $("search-results");
+    const gs = state.graph;
+    if (!box || box.hidden) return;
+    const head = box.querySelector(".search-dropdown-head");
+    const total = gs.searchMatches.length;
+    if (head && total) {
+      head.textContent = `${plural(total, "result")} · ${gs.searchIndex + 1}/${total} · Enter to jump`;
+    }
+    const items = box.querySelectorAll(".search-result-item");
+    for (let idx = 0; idx < items.length; idx += 1) {
+      items[idx].setAttribute("aria-selected", String(idx === gs.searchIndex));
+    }
   }
 
   function renderSearchDropdown() {
@@ -2672,6 +3694,16 @@
       renderGraphInspector();
     });
 
+    let hoverRaf = 0;
+    const flushHover = () => {
+      hoverRaf = 0;
+      updateGraphSelectionClasses({ syncUrl: false });
+      if (!gs.selected) renderGraphInspector();
+    };
+    const scheduleHover = () => {
+      if (!hoverRaf) hoverRaf = requestAnimationFrame(flushHover);
+    };
+
     svg.addEventListener("pointerover", (event) => {
       if (gs.suppressHoverUntilMove) return;
       const owner = event.target.closest?.("[data-graph-type]");
@@ -2679,55 +3711,56 @@
       const next = { type: owner.dataset.graphType, key: owner.dataset.graphKey };
       if (gs.hover?.type === next.type && gs.hover?.key === next.key) return;
       gs.hover = next;
-      updateGraphSelectionClasses();
-      renderGraphInspector();
+      scheduleHover();
     });
     svg.addEventListener("pointerout", (event) => {
       const owner = event.target.closest?.("[data-graph-type]");
       if (owner && !owner.contains(event.relatedTarget)) {
         gs.hover = null;
-        updateGraphSelectionClasses();
-        renderGraphInspector();
+        scheduleHover();
       }
     });
 
     viewports.graph.onTransform = () => {
       updateGraphSemanticZoom();
       updateGraphMinimapViewport();
+      updateGraphViewportCulling(false);
     };
 
     const minimapSvg = $("graph-minimap-svg");
     if (minimapSvg) {
       let minimapDragging = false;
-      const panFromMinimapEvent = (event) => {
+      let minimapRect = null;
+      const panFromMinimapEvent = (clientX, clientY) => {
         const bounds = gs.minimapBounds;
-        if (!bounds) return;
-        const rect = minimapSvg.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
+        const rect = minimapRect;
+        if (!bounds || !rect || !rect.width || !rect.height) return;
         const vbScale = Math.min(rect.width / bounds.width, rect.height / bounds.height);
         const offsetX = (rect.width - bounds.width * vbScale) / 2;
         const offsetY = (rect.height - bounds.height * vbScale) / 2;
-        const wx = bounds.minX + (event.clientX - rect.left - offsetX) / vbScale;
-        const wy = bounds.minY + (event.clientY - rect.top - offsetY) / vbScale;
-        const stageW = viewports.graph.stage?.clientWidth || 0;
-        const stageH = viewports.graph.stage?.clientHeight || 0;
+        const wx = bounds.minX + (clientX - rect.left - offsetX) / vbScale;
+        const wy = bounds.minY + (clientY - rect.top - offsetY) / vbScale;
+        const stageW = viewports.graph.stageW || 0;
+        const stageH = viewports.graph.stageH || 0;
         if (!stageW || !stageH) return;
         viewports.graph.x = stageW / 2 - wx * viewports.graph.scale;
         viewports.graph.y = stageH / 2 - wy * viewports.graph.scale;
         viewports.graph.fitted = true;
-        viewports.graph.apply();
+        viewports.graph.scheduleApply();
       };
       minimapSvg.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
         minimapDragging = true;
+        minimapRect = minimapSvg.getBoundingClientRect();
         minimapSvg.setPointerCapture(event.pointerId);
-        panFromMinimapEvent(event);
+        panFromMinimapEvent(event.clientX, event.clientY);
       });
       minimapSvg.addEventListener("pointermove", (event) => {
-        if (minimapDragging) panFromMinimapEvent(event);
+        if (minimapDragging) panFromMinimapEvent(event.clientX, event.clientY);
       });
       const stopMini = () => {
         minimapDragging = false;
+        minimapRect = null;
       };
       minimapSvg.addEventListener("pointerup", stopMini);
       minimapSvg.addEventListener("pointercancel", stopMini);
@@ -2742,7 +3775,7 @@
     for (const child of item.children) collectDescendantLeafIds(child, out);
   }
 
-  function computeGraphHighlight(sceneData, anchor) {
+  function computeGraphHighlight(layout, anchor) {
     const empty = {
       active: false,
       connectedNodes: new Set(),
@@ -2753,7 +3786,8 @@
       outgoingEdges: new Set(),
       connectedGroups: new Set(),
     };
-    if (!sceneData || !anchor) return empty;
+    if (!layout || !layout.sceneData || !anchor) return empty;
+    const sceneData = layout.sceneData;
 
     const connectedNodes = new Set();
     const incomingNodes = new Set();
@@ -2763,22 +3797,19 @@
     const outgoingEdges = new Set();
 
     if (anchor.type === "node") {
-      const seeds = new Set();
-      if (sceneData.leafById.has(anchor.key)) {
-        seeds.add(anchor.key);
-      } else if (sceneData.groupById.has(anchor.key)) {
-        collectDescendantLeafIds(sceneData.groupById.get(anchor.key), seeds);
-      }
-      if (!seeds.size) return empty;
-      for (const s of seeds) connectedNodes.add(s);
-      for (const b of sceneData.bundles) {
-        if (seeds.has(b.source)) {
+      const seeds = sceneData.leafById.has(anchor.key)
+        ? [anchor.key]
+        : layout.groupLeaves?.get(anchor.key) || [];
+      if (!seeds.length) return empty;
+      for (const s of seeds) {
+        connectedNodes.add(s);
+        for (const b of layout.outBundles?.get(s) || []) {
           connectedEdges.add(b.key);
           outgoingEdges.add(b.key);
           connectedNodes.add(b.target);
           outgoingNodes.add(b.target);
         }
-        if (seeds.has(b.target)) {
+        for (const b of layout.inBundles?.get(s) || []) {
           connectedEdges.add(b.key);
           incomingEdges.add(b.key);
           connectedNodes.add(b.source);
@@ -2796,17 +3827,13 @@
     }
 
     const connectedGroups = new Set();
-    for (const [gid, group] of sceneData.groupById.entries()) {
-      if (anchor.type === "node" && anchor.key === gid) {
-        connectedGroups.add(gid);
-        continue;
-      }
-      const leaves = new Set();
-      collectDescendantLeafIds(group, leaves);
-      for (const lid of leaves) {
-        if (connectedNodes.has(lid)) {
+    if (anchor.type === "node" && layout.groupLeaves?.has(anchor.key)) {
+      connectedGroups.add(anchor.key);
+    }
+    if (layout.leafAncestors) {
+      for (const lid of connectedNodes) {
+        for (const gid of layout.leafAncestors.get(lid) || []) {
           connectedGroups.add(gid);
-          break;
         }
       }
     }
@@ -2823,56 +3850,108 @@
     };
   }
 
-  function updateGraphSelectionClasses() {
-    const svg = $("graph-svg");
+  function updateGraphSelectionClasses(options = {}) {
+    const syncUrl = options.syncUrl !== false;
     const gs = state.graph;
-    const scene = svg.querySelector(".canvas-scene");
-    if (!scene) return;
+    const layout = gs.layout;
+    if (!layout || !layout.sceneEl) return;
     const anchor = gs.focusOnly && gs.focusAnchor ? gs.selected : (gs.selected || gs.hover);
-    const hl = computeGraphHighlight(gs.layout?.sceneData, anchor);
-    scene.classList.toggle("has-highlight", hl.active);
-    const focusKey = gs.focusOnly && gs.focusAnchor?.type === "node" ? gs.focusAnchor.key : null;
+    const anchorSig = anchor ? `${anchor.type}:${anchor.key}` : "";
+    const hl = computeGraphHighlight(layout, anchor);
+    const prev = layout.litState;
 
-    for (const el of svg.querySelectorAll(".g-node")) {
-      const k = el.dataset.graphKey;
-      el.classList.toggle("is-selected", isGraphSelected("node", k));
-      el.classList.toggle("is-hover", isGraphHovered("node", k));
+    if (prev.active !== hl.active) {
+      layout.sceneEl.classList.toggle("has-highlight", hl.active);
+    }
+
+    const focusKey = gs.focusOnly && gs.focusAnchor?.type === "node" ? gs.focusAnchor.key : null;
+    const selectedNode = gs.selected?.type === "node" ? gs.selected.key : null;
+    const hoverNode = gs.hover?.type === "node" ? gs.hover.key : null;
+    const selectedEdge = gs.selected?.type === "edge" ? gs.selected.key : null;
+    const hoverEdge = gs.hover?.type === "edge" ? gs.hover.key : null;
+
+    const dirtyNodes = new Set(prev.nodes);
+    for (const k of hl.connectedNodes) dirtyNodes.add(k);
+    if (prev.focusKey) dirtyNodes.add(prev.focusKey);
+    if (focusKey) dirtyNodes.add(focusKey);
+    if (prev.selectedNode) dirtyNodes.add(prev.selectedNode);
+    if (selectedNode) dirtyNodes.add(selectedNode);
+    if (prev.hoverNode) dirtyNodes.add(prev.hoverNode);
+    if (hoverNode) dirtyNodes.add(hoverNode);
+
+    for (const k of dirtyNodes) {
+      const el = layout.nodeEls.get(k);
+      if (!el) continue;
+      el.classList.toggle("is-selected", selectedNode === k);
+      el.classList.toggle("is-hover", hoverNode === k);
       el.classList.toggle("is-focus-anchor", focusKey === k);
       el.classList.toggle("is-connected", hl.active && hl.connectedNodes.has(k));
       el.classList.toggle("is-incoming", hl.active && hl.incomingNodes.has(k));
       el.classList.toggle("is-outgoing", hl.active && hl.outgoingNodes.has(k));
     }
-    for (const el of svg.querySelectorAll(".pkg-group")) {
-      const k = el.dataset.graphKey;
-      el.classList.toggle("is-selected", isGraphSelected("node", k));
+
+    const dirtyGroups = new Set(prev.groups);
+    for (const k of hl.connectedGroups) dirtyGroups.add(k);
+    if (prev.focusKey) dirtyGroups.add(prev.focusKey);
+    if (focusKey) dirtyGroups.add(focusKey);
+    if (prev.selectedNode) dirtyGroups.add(prev.selectedNode);
+    if (selectedNode) dirtyGroups.add(selectedNode);
+
+    for (const k of dirtyGroups) {
+      const el = layout.groupEls.get(k);
+      if (!el) continue;
+      el.classList.toggle("is-selected", selectedNode === k);
       el.classList.toggle("is-focus-anchor", focusKey === k);
       el.classList.toggle("is-connected", hl.active && hl.connectedGroups.has(k));
     }
-    const edgeLayer = svg.querySelector(".edge-layer");
-    const litEdges = [];
-    for (const el of svg.querySelectorAll(".g-edge")) {
-      const k = el.dataset.graphKey;
-      const selected = isGraphSelected("edge", k);
-      const hovered = isGraphHovered("edge", k);
+
+    const dirtyEdges = new Set(prev.edges);
+    for (const k of hl.connectedEdges) dirtyEdges.add(k);
+    if (prev.selectedEdge) dirtyEdges.add(prev.selectedEdge);
+    if (selectedEdge) dirtyEdges.add(selectedEdge);
+    if (prev.hoverEdge) dirtyEdges.add(prev.hoverEdge);
+    if (hoverEdge) dirtyEdges.add(hoverEdge);
+
+    const raiseEdges = anchorSig !== prev.anchorSig || selectedEdge !== prev.selectedEdge;
+    const litEdges = raiseEdges ? [] : null;
+    for (const k of dirtyEdges) {
+      const entry = layout.edgeEls.get(k);
+      if (!entry) continue;
+      const selected = selectedEdge === k;
+      const hovered = hoverEdge === k;
       const connected = hl.active && hl.connectedEdges.has(k);
       const incoming = hl.active && hl.incomingEdges.has(k) && !hl.outgoingEdges.has(k);
       const outgoing = hl.active && hl.outgoingEdges.has(k);
-      el.classList.toggle("is-selected", selected);
-      el.classList.toggle("is-hover", hovered);
-      el.classList.toggle("is-connected", connected);
-      el.classList.toggle("is-incoming", incoming);
-      el.classList.toggle("is-outgoing", outgoing);
-      const line = el.querySelector(".g-edge-line");
-      if (line) {
-        const marker = selected || outgoing ? "active" : incoming ? "incoming" : (line.dataset.baseMarker || "normal");
-        line.setAttribute("marker-end", `url(#graph-arrow-${marker})`);
+      entry.g.classList.toggle("is-selected", selected);
+      entry.g.classList.toggle("is-hover", hovered);
+      entry.g.classList.toggle("is-connected", connected);
+      entry.g.classList.toggle("is-incoming", incoming);
+      entry.g.classList.toggle("is-outgoing", outgoing);
+      const marker = selected || outgoing ? "active" : incoming ? "incoming" : entry.baseMarker;
+      if (marker !== entry.marker) {
+        entry.marker = marker;
+        entry.line.setAttribute("marker-end", `url(#graph-arrow-${marker})`);
       }
-      if (selected || connected) litEdges.push(el);
+      if (raiseEdges && (selected || connected)) litEdges.push(entry.g);
     }
-    if (edgeLayer) {
-      for (const el of litEdges) edgeLayer.appendChild(el);
+    if (raiseEdges && layout.edgeLayerEl && litEdges.length) {
+      for (const el of litEdges) layout.edgeLayerEl.appendChild(el);
     }
-    syncUrlHash();
+
+    layout.litState = {
+      active: hl.active,
+      anchorSig,
+      focusKey,
+      selectedNode,
+      hoverNode,
+      selectedEdge,
+      hoverEdge,
+      nodes: hl.connectedNodes,
+      groups: hl.connectedGroups,
+      edges: hl.connectedEdges,
+    };
+
+    if (syncUrl) syncUrlHash();
   }
 
   // ---------- Unified ELK Interpreted Renderer (context, dataflow, domain, state) ----------
@@ -2940,18 +4019,23 @@
     }
 
     box.appendChild(element("div", "inspector-rule"));
-    if (rec.stale) {
-      const grid = element("div", "compare-grid");
-      grid.append(
-        buildDocBlock("Current description", rec.doc, "No current description", "current"),
-        buildDocBlock("Saved description", rec.savedDoc, "No saved description", "before")
-      );
-      box.appendChild(grid);
-    } else {
-      const cleanedDoc = formatDocText(rec.doc);
-      box.appendChild(element("div", "detail-label", "Description"));
-      box.appendChild(element("div", `doc-block${cleanedDoc ? "" : " empty"}`, cleanedDoc || "No description"));
-    }
+    // Evidence is compared with the snapshot saved with the view. Missing evidence has no current
+    // description, so the saved one is shown in its place.
+    const missing = rec.staleReason === "missing";
+    const change = rec.docRows
+      ? {
+          hint: "Show the description diff against the saved view",
+          dialog: {
+            title: "Evidence description",
+            path: [rec.path, rec.symbol].filter(Boolean).join(" · "),
+            status: missing ? "removed" : "modified",
+            sides: { base: "Saved", current: "Current" },
+            subjects: [{ key: "doc", label: "Description", kind: "prose", rows: rec.docRows }],
+            active: "doc",
+          },
+        }
+      : null;
+    appendDescription(box, "Description", missing ? rec.savedDoc : rec.doc, change);
     root.replaceChildren(box);
   }
 
@@ -3079,22 +4163,27 @@
         ? "RIGHT"
         : cfg.direction;
 
-    const laidOut = await elk.layout({
-      id: "root",
-      layoutOptions: {
-        "elk.algorithm": "layered",
-        "elk.direction": layoutDirection,
-        "elk.edgeRouting": "ORTHOGONAL",
-        "elk.layered.spacing.nodeNodeBetweenLayers": "88",
-        "elk.spacing.nodeNode": "42",
-        "elk.layered.spacing.edgeNodeBetweenLayers": "36",
-        "elk.edgeLabels.placement": "CENTER",
-        "elk.separateConnectedComponents": "true",
-      },
-      children: elkNodes,
-      edges: elkEdges,
-    });
-    if (gen !== st.renderGen) return;
+    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}`;
+    let laidOut = elkCacheGet(layoutCacheKey);
+    if (!laidOut) {
+      laidOut = await runElkLayout({
+        id: "root",
+        layoutOptions: {
+          "elk.algorithm": "layered",
+          "elk.direction": layoutDirection,
+          "elk.edgeRouting": "ORTHOGONAL",
+          "elk.layered.spacing.nodeNodeBetweenLayers": "88",
+          "elk.spacing.nodeNode": "42",
+          "elk.layered.spacing.edgeNodeBetweenLayers": "36",
+          "elk.edgeLabels.placement": "CENTER",
+          "elk.separateConnectedComponents": "true",
+        },
+        children: elkNodes,
+        edges: elkEdges,
+      });
+      if (gen !== st.renderGen || !laidOut) return;
+      elkCacheSet(layoutCacheKey, laidOut);
+    }
 
     const posById = new Map();
     let minX = 0,
@@ -3329,7 +4418,8 @@
     renderInterpretedInspector(mode);
   }
 
-  function updateInterpretedSelectionClasses(mode) {
+  function updateInterpretedSelectionClasses(mode, options = {}) {
+    const syncUrl = options.syncUrl !== false;
     const svg = $(`${mode}-svg`);
     const st = state.interpreted[mode];
     for (const el of svg.querySelectorAll(`[data-i-mode="${mode}"]`)) {
@@ -3340,7 +4430,7 @@
         (st.hover?.type === t && st.hover.key === k);
       el.classList.toggle("is-selected", active);
     }
-    if (state.mode === mode) syncUrlHash();
+    if (syncUrl && state.mode === mode) syncUrlHash();
   }
 
   function bindInterpretedEvents(mode) {
@@ -3367,15 +4457,15 @@
       const next = { type: owner.dataset.iType, key: owner.dataset.iKey };
       if (st.hover?.type === next.type && st.hover?.key === next.key) return;
       st.hover = next;
-      updateInterpretedSelectionClasses(mode);
-      renderInterpretedInspector(mode);
+      updateInterpretedSelectionClasses(mode, { syncUrl: false });
+      if (!st.selected) renderInterpretedInspector(mode);
     });
     svg.addEventListener("pointerout", (event) => {
       const owner = event.target.closest?.(`[data-i-mode="${mode}"]`);
       if (owner && !owner.contains(event.relatedTarget)) {
         st.hover = null;
-        updateInterpretedSelectionClasses(mode);
-        renderInterpretedInspector(mode);
+        updateInterpretedSelectionClasses(mode, { syncUrl: false });
+        if (!st.selected) renderInterpretedInspector(mode);
       }
     });
     svg.addEventListener("keydown", (event) => {
@@ -3563,6 +4653,25 @@
     if (state.mode === "sequence") syncUrlHash();
   }
 
+  function updateSequenceSelection(scrollIntoView = false) {
+    const list = state.payload?.sequences || [];
+    const sequence = list.find((s) => s.name === state.sequence.name) || null;
+    const svg = $("sequence-svg");
+    const stepList = $("step-list");
+    for (const el of svg.querySelectorAll(".sequence-step")) {
+      el.classList.toggle("is-selected", Number(el.dataset.stepIndex) === state.sequence.step);
+    }
+    let activeBtn = null;
+    for (const btn of stepList.querySelectorAll(".step-button")) {
+      const selected = Number(btn.dataset.stepIndex) === state.sequence.step;
+      btn.setAttribute("aria-current", String(selected));
+      if (selected) activeBtn = btn;
+    }
+    renderSequenceDetail(sequence);
+    if (scrollIntoView && activeBtn) activeBtn.scrollIntoView({ block: "nearest" });
+    if (state.mode === "sequence") syncUrlHash();
+  }
+
   function bindSequenceEvents() {
     $("sequence-select").addEventListener("change", (event) => {
       state.sequence.name = event.target.value;
@@ -3574,7 +4683,7 @@
       if (!btn) return;
       const idx = Number(btn.dataset.stepIndex);
       state.sequence.step = state.sequence.step === idx ? null : idx;
-      renderSequence(false);
+      updateSequenceSelection(false);
     });
     $("sequence-svg").addEventListener("click", (event) => {
       if (viewports.sequence.dragged) return;
@@ -3582,7 +4691,7 @@
       if (!step) return;
       const idx = Number(step.dataset.stepIndex);
       state.sequence.step = state.sequence.step === idx ? null : idx;
-      renderSequence(false);
+      updateSequenceSelection(false);
     });
     $("sequence-svg").addEventListener("keydown", (event) => {
       const step = event.target.closest?.("[data-step-index]");
@@ -3590,22 +4699,29 @@
         event.preventDefault();
         const idx = Number(step.dataset.stepIndex);
         state.sequence.step = state.sequence.step === idx ? null : idx;
-        renderSequence(false);
+        updateSequenceSelection(false);
       }
     });
   }
 
   // ---------- Squarified Size Treemap (including removed files in diff) ----------
 
+  let treemapTreeCache = null;
+
   function buildTreemapTree() {
     const gs = state.graph;
     const modelNodes = state.model ? state.model.nodes : [];
-    const totalNonTest = modelNodes.filter((n) => (n.current || n.base) && !n.isTest).length;
-    const totalTests = modelNodes.filter((n) => (n.current || n.base) && n.isTest).length;
     if (gs.hideTests === null) {
+      const totalNonTest = modelNodes.filter((n) => (n.current || n.base) && !n.isTest).length;
+      const totalTests = modelNodes.filter((n) => (n.current || n.base) && n.isTest).length;
       gs.hideTests = modelNodes.length > 25 && totalTests > 0 && totalNonTest > 0;
     }
+    const cacheKey = `${state.modelVersion}|${Boolean(gs.hideTests)}`;
+    if (treemapTreeCache && treemapTreeCache.key === cacheKey) {
+      return treemapTreeCache.data;
+    }
 
+    const byPath = new Map();
     const root = {
       name: "All",
       path: "",
@@ -3616,6 +4732,7 @@
       status: "same",
       parent: null,
     };
+    byPath.set("", root);
     for (const mNode of modelNodes) {
       const data = mNode.current || mNode.base;
       if (!data) continue;
@@ -3663,6 +4780,7 @@
     };
     const compressTreemapDirs = (node, parentNode) => {
       node.parent = parentNode;
+      byPath.set(node.path, node);
       if (node.type === "file") return;
       for (const child of node.children.values()) {
         while (child.type === "directory" && child.children.size === 1) {
@@ -3677,17 +4795,13 @@
     };
     finalize(root);
     compressTreemapDirs(root, null);
-    return root;
+    const data = { root, byPath };
+    treemapTreeCache = { key: cacheKey, data };
+    return data;
   }
 
-  function findTreemapNode(root, targetPath) {
-    if (!root) return null;
-    if (root.path === targetPath) return root;
-    for (const child of root.children.values()) {
-      const hit = findTreemapNode(child, targetPath);
-      if (hit) return hit;
-    }
-    return null;
+  function findTreemapNode(targetPath) {
+    return state.treemap.byPath?.get(targetPath) || null;
   }
 
   function formatBytes(bytes) {
@@ -3762,9 +4876,11 @@
   }
 
   function renderTreemap() {
-    const tree = buildTreemapTree();
+    const built = buildTreemapTree();
+    const tree = built.root;
     state.treemap.tree = tree;
-    const current = findTreemapNode(tree, state.treemap.path) || tree;
+    state.treemap.byPath = built.byPath;
+    const current = findTreemapNode(state.treemap.path) || tree;
     state.treemap.path = current.path;
     const entries = [...current.children.values()].sort(
       (a, b) => b.sizeBytes - a.sizeBytes || a.name.localeCompare(b.name, "en")
@@ -3856,9 +4972,9 @@
     const root = $("treemap-inspector");
     const item = state.treemap.selected || state.treemap.hover;
     const isPreview = !state.treemap.selected && Boolean(state.treemap.hover);
-    const record = state.treemap.tree && item ? findTreemapNode(state.treemap.tree, item.key) : null;
+    const record = item ? findTreemapNode(item.key) : null;
     if (!record) {
-      const current = state.treemap.tree && findTreemapNode(state.treemap.tree, state.treemap.path);
+      const current = findTreemapNode(state.treemap.path);
       const box = element("div");
       box.appendChild(element("div", "detail-label", "Items in this folder"));
       const list = element("div", "treemap-entry-list");
@@ -3909,10 +5025,22 @@
     root.replaceChildren(box);
   }
 
+  function updateTreemapSelection() {
+    const svg = $("treemap-svg");
+    const selPath = state.treemap.selected?.key || null;
+    const hoverPath = state.treemap.hover?.key || null;
+    for (const el of svg.querySelectorAll(".treemap-cell")) {
+      const p = el.dataset.treemapPath;
+      el.classList.toggle("is-selected", p === selPath || p === hoverPath);
+    }
+    renderTreemapInspector();
+    if (state.mode === "treemap") syncUrlHash();
+  }
+
   function bindTreemapEvents() {
     const svg = $("treemap-svg");
     $("treemap-up").addEventListener("click", () => {
-      const current = state.treemap.tree && findTreemapNode(state.treemap.tree, state.treemap.path);
+      const current = findTreemapNode(state.treemap.path);
       state.treemap.path = current?.parent ? current.parent.path : "";
       state.treemap.selected = null;
       state.treemap.hover = null;
@@ -3946,13 +5074,13 @@
       const cell = event.target.closest?.("[data-treemap-path]");
       if (!cell) return;
       state.treemap.hover = { type: cell.dataset.treemapType, key: cell.dataset.treemapPath };
-      renderTreemapInspector();
+      if (!state.treemap.selected) renderTreemapInspector();
     });
     svg.addEventListener("pointerout", (event) => {
       const cell = event.target.closest?.("[data-treemap-path]");
       if (cell && !cell.contains(event.relatedTarget)) {
         state.treemap.hover = null;
-        renderTreemapInspector();
+        if (!state.treemap.selected) renderTreemapInspector();
       }
     });
     svg.addEventListener("keydown", (event) => {
@@ -3974,7 +5102,7 @@
     }
     state.treemap.selected =
       state.treemap.selected?.key === item.key ? null : item;
-    renderTreemap();
+    updateTreemapSelection();
   }
 
   // ---------- App Shell & Polling ----------
@@ -4011,11 +5139,19 @@
     }
   }
 
+  let lastLoadStatusText = "";
+  let lastLoadStatusKind = "";
   function updateLoadStatus(text, kind = "") {
-    $("load-status").textContent = text;
-    const dot = $("live-dot");
-    dot.classList.remove("stale", "static");
-    if (kind) dot.classList.add(kind);
+    if (text !== lastLoadStatusText) {
+      $("load-status").textContent = text;
+      lastLoadStatusText = text;
+    }
+    if (kind !== lastLoadStatusKind) {
+      const dot = $("live-dot");
+      dot.classList.remove("stale", "static");
+      if (kind) dot.classList.add(kind);
+      lastLoadStatusKind = kind;
+    }
   }
 
   async function loadData() {
@@ -4024,7 +5160,6 @@
     try {
       const headers = state.etag ? { "If-None-Match": state.etag } : {};
       const response = await fetch("./data.json", { cache: "no-store", headers });
-      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       if (response.status === 304) {
         updateLoadStatus(state.lastUpdatedLabel ? `Synced · ${state.lastUpdatedLabel}` : "Live");
         return;
@@ -4045,15 +5180,15 @@
         }
         state.signature = sig;
       }
+      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       state.payload = normalizePayload(raw);
       state.lastUpdatedLabel = now;
       updateLoadStatus(`Updated · ${now}`);
-      Promise.resolve(renderAll()).finally(() => {
-        if (!state.booted) {
-          state.booted = true;
-          state.lastSyncedHash = window.location.hash;
-        }
-      });
+      await Promise.resolve(renderAll());
+      if (!state.booted) {
+        state.booted = true;
+        state.lastSyncedHash = window.location.hash;
+      }
     } catch (error) {
       updateLoadStatus("Failed to read data.json", "stale");
       if (!state.payload) {
@@ -4071,10 +5206,20 @@
   function bindGlobalControls() {
     const gs = state.graph;
     const searchInput = $("search");
+    let searchTimer = 0;
     searchInput.addEventListener("input", (event) => {
       gs.query = event.target.value;
       gs.searchIndex = 0;
-      renderSearchDropdown();
+      if (searchTimer) clearTimeout(searchTimer);
+      if (!gs.query.trim()) {
+        searchTimer = 0;
+        renderSearchDropdown();
+      } else {
+        searchTimer = window.setTimeout(() => {
+          searchTimer = 0;
+          renderSearchDropdown();
+        }, 60);
+      }
     });
     searchInput.addEventListener("focus", () => {
       if (searchInput.value.trim()) renderSearchDropdown();
@@ -4083,6 +5228,10 @@
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        if (searchTimer) {
+          clearTimeout(searchTimer);
+          searchTimer = 0;
+        }
         gs.query = "";
         searchInput.value = "";
         closeSearchDropdown();
@@ -4091,14 +5240,18 @@
       }
       if (!["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
       event.preventDefault();
-      if (!gs.searchMatches.length) renderSearchDropdown();
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = 0;
+      }
+      if (!gs.searchMatches.length || $("search-results").hidden) renderSearchDropdown();
       const visibleCount = Math.min(12, gs.searchMatches.length);
       if (!visibleCount) return;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const dir = event.key === "ArrowUp" ? -1 : 1;
         const cur = gs.searchIndex < 0 ? 0 : gs.searchIndex;
         gs.searchIndex = (cur + dir + visibleCount) % visibleCount;
-        renderSearchDropdown();
+        updateSearchSelection();
         return;
       }
       const targetPath = gs.searchMatches[Math.max(0, Math.min(gs.searchIndex, visibleCount - 1))];
@@ -4185,6 +5338,8 @@
     });
 
     document.addEventListener("keydown", (event) => {
+      // A modal dialog owns the keyboard; Esc must close it without also clearing the selection behind it.
+      if ($("diff-dialog").open) return;
       const t = event.target;
       const typing =
         t instanceof HTMLInputElement ||
@@ -4209,8 +5364,7 @@
           const delta = event.key === "ArrowDown" ? 1 : -1;
           state.sequence.step = (state.sequence.step + delta + total) % total;
         }
-        renderSequence(false);
-        $("step-list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+        updateSequenceSelection(true);
       } else if (event.key === "Escape") {
         if (state.mode === "graph") {
           if (gs.focusOnly) {
@@ -4228,10 +5382,10 @@
           }
         } else if (state.mode === "sequence") {
           state.sequence.step = null;
-          renderSequence(false);
+          updateSequenceSelection(false);
         } else if (state.mode === "treemap") {
           state.treemap.selected = null;
-          renderTreemap();
+          updateTreemapSelection();
         } else if (INTERPRETED_MODES.includes(state.mode)) {
           state.interpreted[state.mode].selected = null;
           updateInterpretedSelectionClasses(state.mode);
@@ -4242,14 +5396,25 @@
 
     window.addEventListener("popstate", handleHistoryNavigation);
     window.addEventListener("hashchange", handleHistoryNavigation);
+    let resizeTimer = 0;
     window.addEventListener("resize", () => {
-      if (state.mode === "treemap" && state.payload) renderTreemap();
-      if (state.mode === "graph" && state.payload) updateGraphMinimapViewport();
+      if (state.mode === "treemap" && state.payload) {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = 0;
+          if (state.mode === "treemap" && state.payload) renderTreemap();
+        }, 100);
+      }
+      if (state.mode === "graph" && state.payload) {
+        viewports.graph.refreshSize();
+        updateGraphMinimapViewport();
+      }
     });
   }
 
   applyStateFromHash();
   bindGlobalControls();
+  bindDiffDialog();
   bindGraphEvents();
   bindSequenceEvents();
   for (const mode of INTERPRETED_MODES) bindInterpretedEvents(mode);
@@ -4264,6 +5429,11 @@
     updateLoadStatus("Static export", "static");
   } else {
     loadData();
-    window.setInterval(loadData, REFRESH_MS);
+    window.setInterval(() => {
+      if (!document.hidden) loadData();
+    }, REFRESH_MS);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) loadData();
+    });
   }
 })();
