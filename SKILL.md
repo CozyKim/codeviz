@@ -11,6 +11,7 @@ Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with
 
 - **Viewer**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--port <N>] [--no-open]`
   - Report the loopback URL that the CLI prints to the user. If a browser was opened, keep the session running.
+  - The top bar and the browser tab title show the project name. For a linked worktree, they also show the worktree folder name.
 - **Single HTML export**: `python3 <skill-dir>/scripts/codeviz.py --project <root> [--diff [--base <rev>]] --export <out.html>`
   - Writes one standalone HTML file that opens offline, with no server.
 - **Initialize (`init`)**: `python3 <skill-dir>/scripts/codeviz.py init --project <root>`

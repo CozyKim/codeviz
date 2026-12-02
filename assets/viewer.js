@@ -833,6 +833,8 @@
       : [];
 
     return {
+      projectName: asText(source.projectName),
+      projectWorktree: asText(source.projectWorktree),
       current,
       base,
       diff: Boolean(source.diff),
@@ -986,6 +988,23 @@
       searchIndex,
       compare,
     };
+  }
+
+  const initialDocumentTitle = document.title;
+
+  function renderProjectIdentity() {
+    const name = state.payload?.projectName || "";
+    const worktree = state.payload?.projectWorktree || "";
+    const label = worktree ? `${name} · ${worktree}` : name;
+    const target = $("project-name");
+    target.replaceChildren();
+    target.hidden = !name;
+    target.title = name ? label : "";
+    if (name) {
+      target.append(name);
+      if (worktree) target.appendChild(element("span", "brand-worktree", worktree));
+    }
+    document.title = name ? `${label} · Codeviz` : initialDocumentTitle;
   }
 
   function renderMetricsAndNotice() {
@@ -5124,6 +5143,7 @@
 
   function renderAll() {
     state.model = deriveModel(state.payload);
+    renderProjectIdentity();
     renderMetricsAndNotice();
     renderTabCounts();
     return renderActiveMode(false);

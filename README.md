@@ -130,6 +130,8 @@ python3 scripts/codeviz.py changes --project <root> [--base <rev>]      # stale 
 
 `<type>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Output is stored in `<root>/.codeviz/`, which ignores itself in Git.
 
+Each viewer shows its project name in the top bar and the browser tab title, so several open viewers are easy to tell apart. For a linked Git worktree, the worktree folder name follows the repository name.
+
 ## How it works
 
 - **Never runs your code.** `analysis_engine.py` parses the source with `ast` and `tokenize`. It does not import or execute the target project. `--diff` reads Git blobs directly and does not touch your working tree.

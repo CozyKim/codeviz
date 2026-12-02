@@ -540,6 +540,33 @@ def git(root, *args):
     return result.stdout.decode().strip() if result.returncode == 0 else ""
 
 
+def project_identity(root):
+    """Return (name, worktree) labels for root that never contain an absolute path.
+
+    name is the repository folder name, plus "/<subpath>" when root lies below the
+    checkout's top level; outside Git it is root's own folder name. worktree is the
+    folder name of a linked worktree, or "" for the main checkout and when it
+    repeats the repository name.
+    """
+    out = git(root, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+    if not out:
+        return root.name, ""
+    toplevel, git_dir, common_dir = ((root / line).resolve() for line in out.splitlines())
+    worktree = ""
+    if git_dir == common_dir:
+        repo = toplevel.name
+    else:
+        repo = (
+            common_dir.parent.name
+            if common_dir.name == ".git"
+            else common_dir.name.removesuffix(".git")
+        )
+        if toplevel.name != repo:
+            worktree = toplevel.name
+    sub = root.relative_to(toplevel).as_posix()
+    return (repo if sub == "." else f"{repo}/{sub}"), worktree
+
+
 def _package_summary(nodes):
     counts = Counter()
     for relpath in nodes:
@@ -952,7 +979,10 @@ class Project:
         all_view_errors = []
         seq_list, seq_errors = sequences(self.root, self.state, graph, file_hash_cache)
         all_view_errors.extend(seq_errors)
+        project_name, project_worktree = project_identity(self.root)
         payload = {
+            "projectName": project_name,
+            "projectWorktree": project_worktree,
             "current": graph,
             "base": self.baseline,
             "baseLabel": label,

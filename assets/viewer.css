@@ -38,6 +38,12 @@ h3, p { margin: 0; }
   border-radius: 6px; color: var(--cyan); font: 700 13px/1 var(--mono);
 }
 .brand-name { font-size: 12px; font-weight: 700; letter-spacing: .12em; }
+.brand-project {
+  flex: 0 1 auto; min-width: 0; max-width: 360px; padding-left: 12px; border-left: 1px solid var(--line);
+  font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.brand-project[hidden] { display: none; }
+.brand-worktree { margin-left: 8px; font: 400 11px var(--mono); color: var(--muted); }
 .brand-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
 .metric-pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px;

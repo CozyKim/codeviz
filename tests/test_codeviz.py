@@ -564,6 +564,56 @@ class CodevizTests(unittest.TestCase):
             self.assertEqual(codeviz.Project(root, diff=True).payload()["baseCommit"], head[:8])
             self.assertNotIn("baseCommit", codeviz.Project(root).payload())
 
+    def test_payload_names_a_plain_folder_by_its_folder_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve() / "plain-app"
+            root.mkdir()
+            self._make_sample_project(root)
+
+            payload = codeviz.Project(root).payload()
+
+            self.assertEqual(payload["projectName"], "plain-app")
+            self.assertEqual(payload["projectWorktree"], "")
+
+    def test_payload_names_a_subfolder_project_after_its_repository(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve() / "shop"
+            root = repo / "services" / "api"
+            root.mkdir(parents=True)
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+
+            payload = codeviz.Project(root).payload()
+
+            self.assertEqual(payload["projectName"], "shop/services/api")
+            self.assertEqual(payload["projectWorktree"], "")
+
+    def test_payload_names_a_linked_worktree_and_its_repository(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td).resolve() / "shop"
+            repo.mkdir()
+            self._make_sample_project(repo)
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+            worktree = Path(td).resolve() / "shop-feat"
+            subprocess.run(
+                ["git", "worktree", "add", str(worktree), "-b", "feat"],
+                cwd=repo,
+                check=True,
+                capture_output=True,
+            )
+
+            linked = codeviz.Project(worktree).payload()
+            main = codeviz.Project(repo).payload()
+
+            self.assertEqual(linked["projectName"], "shop")
+            self.assertEqual(linked["projectWorktree"], "shop-feat")
+            self.assertEqual(main["projectName"], "shop")
+            self.assertEqual(main["projectWorktree"], "")
+
     def test_scan_cache_reuses_current_json_and_invalidates_on_edit(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
