@@ -24,18 +24,47 @@
     </header>
 
     <nav class="mode-tabs" aria-label="Visualization mode">
+      <button class="mode-tab" type="button" data-mode="changes" aria-selected="false" hidden>Changes <span class="tab-count" id="changes-tab-count">0</span></button>
       <button class="mode-tab" type="button" data-mode="graph" aria-selected="true">Dependency graph <span class="tab-count" id="graph-tab-count">—</span></button>
       <button class="mode-tab" type="button" data-mode="treemap" aria-selected="false">Size treemap <span class="tab-count" id="treemap-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="sequence" aria-selected="false">Execution sequence <span class="tab-count" id="sequence-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="context" aria-selected="false">System context <span class="tab-count" id="context-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="dataflow" aria-selected="false">Data flow <span class="tab-count" id="dataflow-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="domain" aria-selected="false">Domain model <span class="tab-count" id="domain-tab-count">0</span></button>
-      <button class="mode-tab" type="button" data-mode="state" aria-selected="false">State machine <span class="tab-count" id="state-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="sequence" aria-selected="false">Execution sequence <span class="tab-change" hidden></span><span class="tab-count" id="sequence-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="context" aria-selected="false">System context <span class="tab-change" hidden></span><span class="tab-count" id="context-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="dataflow" aria-selected="false">Data flow <span class="tab-change" hidden></span><span class="tab-count" id="dataflow-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="domain" aria-selected="false">Domain model <span class="tab-change" hidden></span><span class="tab-count" id="domain-tab-count">0</span></button>
+      <button class="mode-tab" type="button" data-mode="state" aria-selected="false">State machine <span class="tab-change" hidden></span><span class="tab-count" id="state-tab-count">0</span></button>
     </nav>
 
     <div id="notice" class="notice" aria-live="polite" hidden></div>
 
     <main class="workspace">
+      <section class="panel" id="changes-panel" aria-label="Changes" hidden>
+        <div class="changes-body">
+          <div class="changes-summary" id="changes-summary"></div>
+          <section class="changes-section" aria-labelledby="changes-views-heading">
+            <h3 class="changes-heading" id="changes-views-heading">BUSINESS VIEWS</h3>
+            <div id="changes-views"></div>
+          </section>
+          <section class="changes-section" aria-labelledby="changes-modules-heading">
+            <div class="changes-section-head">
+              <h3 class="changes-heading" id="changes-modules-heading">CODE CHANGES</h3>
+              <div class="segmented" role="group" aria-label="Change status">
+                <button type="button" class="seg-btn" data-changes-status="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-changes-status="added" aria-pressed="false">Added</button>
+                <button type="button" class="seg-btn" data-changes-status="modified" aria-pressed="false">Modified</button>
+                <button type="button" class="seg-btn" data-changes-status="removed" aria-pressed="false">Removed</button>
+              </div>
+              <div class="segmented" role="group" aria-label="Change nature">
+                <button type="button" class="seg-btn" data-changes-nature="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-changes-nature="interface" aria-pressed="false">Interface</button>
+                <button type="button" class="seg-btn" data-changes-nature="internal" aria-pressed="false">Internal</button>
+              </div>
+              <button id="changes-merge-tests" class="chip-btn" type="button" aria-pressed="false">Merge tests</button>
+            </div>
+            <div id="changes-modules"></div>
+          </section>
+        </div>
+      </section>
+
       <section class="panel" id="graph-panel" aria-label="Dependency graph">
         <div class="panel-toolbar graph-toolbar">
           <div class="search-wrap">
@@ -245,7 +274,14 @@
         <h3 id="diff-dialog-title" class="diff-dialog-title"></h3>
         <div id="diff-dialog-path" class="diff-dialog-path"></div>
       </div>
-      <button type="button" id="diff-dialog-close" class="dialog-close" aria-label="Close">✕</button>
+      <div class="diff-dialog-actions">
+        <div id="diff-dialog-nav" class="diff-dialog-nav" hidden>
+          <button type="button" class="chip-btn" data-diff-nav="-1">← Prev</button>
+          <span id="diff-dialog-nav-pos" class="diff-dialog-nav-pos"></span>
+          <button type="button" class="chip-btn" data-diff-nav="1">Next →</button>
+        </div>
+        <button type="button" id="diff-dialog-close" class="dialog-close" aria-label="Close" autofocus>✕</button>
+      </div>
     </div>
     <div class="diff-dialog-bar">
       <div class="diff-dialog-info">
@@ -264,6 +300,29 @@
       </div>
     </div>
     <div id="diff-dialog-body" class="diff-dialog-body"></div>
+  </dialog>
+
+  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-dialog-title">
+    <div class="review-head">
+      <div class="review-heading">
+        <h3 id="review-dialog-title" class="review-title"></h3>
+        <span id="review-dialog-sub" class="review-sub"></span>
+        <span id="review-stale" class="review-stale" hidden>No longer in the change list</span>
+      </div>
+      <div class="review-nav">
+        <button type="button" class="chip-btn" data-review-nav="-1" aria-label="Previous item">←</button>
+        <span id="review-pos" class="review-pos"></span>
+        <button type="button" class="chip-btn" data-review-nav="1" aria-label="Next item">→</button>
+      </div>
+      <button type="button" id="review-queue-toggle" class="chip-btn" aria-controls="review-queue" aria-pressed="true">Queue</button>
+      <button type="button" id="review-close" class="dialog-close" aria-label="Close">✕</button>
+    </div>
+    <div class="review-body">
+      <ol id="review-queue" class="review-queue" aria-label="Review queue"></ol>
+      <div id="review-stage" class="review-stage">
+        <div id="review-loading" class="review-loading">Loading…</div>
+      </div>
+    </div>
   </dialog>
 
   <script src="./vendor/elk.bundled.js"></script>

@@ -1,10 +1,21 @@
 (() => {
   "use strict";
+  const pristineExportRoot = window.__CODEVIZ_STATIC_PAYLOAD__ ? document.documentElement.cloneNode(true) : null;
+  pristineExportRoot?.querySelectorAll("#codeviz-payload, #review-dialog").forEach((node) => node.remove());
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const REFRESH_MS = 2000;
-  const MODES = ["graph", "treemap", "sequence", "context", "dataflow", "domain", "state"];
+  const MODES = ["changes", "graph", "treemap", "sequence", "context", "dataflow", "domain", "state"];
   const INTERPRETED_MODES = ["context", "dataflow", "domain", "state"];
+  const VIEW_MODE_LABELS = {
+    sequence: "Execution sequence",
+    context: "System context",
+    dataflow: "Data flow",
+    domain: "Domain model",
+    state: "State machine",
+  };
+  const EMBED =
+    new URLSearchParams(window.location.search).get("embed") === "1" || window.location.href === "about:srcdoc";
   const ELK_CACHE_MAX = 24;
   const elkLayoutCache = new Map();
   let elkWorkerFailed = false;
@@ -17,7 +28,8 @@
       !elkWorkerFailed &&
       typeof Worker === "function" &&
       typeof Blob === "function" &&
-      window.location.protocol !== "file:"
+      window.location.protocol !== "file:" &&
+      window.location.protocol !== "about:"
     ) {
       try {
         const elkScriptUrl = new URL("./vendor/elk.bundled.js", window.location.href).href;
@@ -83,6 +95,7 @@
 
   const state = {
     payload: null,
+    rawPayload: null,
     model: null,
     modelVersion: 0,
     etag: "",
@@ -130,6 +143,7 @@
       state: { name: "", selected: null, hover: null, layout: null, renderGen: 0 },
     },
     treemap: { path: "", selected: null, hover: null, tree: null },
+    changes: { status: "all", nature: "all", mergeTests: false, testsOpen: false, expanded: new Set() },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -199,7 +213,7 @@
     const qIdx = raw.indexOf("?");
     const rawMode = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
     const rawQuery = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
-    state.mode = MODES.includes(rawMode) ? rawMode : "graph";
+    state.mode = MODES.includes(rawMode) ? availableMode(rawMode) : "graph";
 
     const gs = state.graph;
     gs.depth = "auto";
@@ -257,12 +271,22 @@
       state.sequence.step = Number.isInteger(idx) && idx >= 0 ? idx : null;
     }
     if (INTERPRETED_MODES.includes(state.mode)) {
-      state.interpreted[state.mode].selected = parseHashRef(params.get("isel"));
+      const ref = parseHashRef(params.get("isel"));
+      state.interpreted[state.mode].selected = ref?.type === "edge" ? { type: "relationship", key: ref.key } : ref;
     }
   }
 
+  function availableMode(mode) {
+    return mode === "changes" && state.payload && !state.payload.diff ? "graph" : mode;
+  }
+
+  function interpretedHashRef(item) {
+    return `${item.type === "relationship" ? "edge" : item.type}:${item.key}`;
+  }
+
   function syncUrlHash(historyMode = "push") {
-    if (!state.booted || state.restoringHistory) return;
+    // history.pushState throws a SecurityError in a srcdoc iframe, so an embedded viewer never writes its hash.
+    if (EMBED || !state.booted || state.restoringHistory) return;
     const params = new URLSearchParams();
     if (state.mode === "graph") {
       const gs = state.graph;
@@ -292,7 +316,7 @@
     } else if (INTERPRETED_MODES.includes(state.mode)) {
       const st = state.interpreted[state.mode];
       if (st.name) params.set("v", st.name);
-      if (st.selected) params.set("isel", `${st.selected.type}:${st.selected.key}`);
+      if (st.selected) params.set("isel", interpretedHashRef(st.selected));
     }
     const qs = params.toString();
     const nextHash =
@@ -743,6 +767,8 @@
       staleReason: asText(value.staleReason),
       docRows: Array.isArray(value.docRows) ? value.docRows : null,
       line: Number.isFinite(Number(value.line)) ? Number(value.line) : null,
+      change: value.change && typeof value.change === "object" ? value.change : null,
+      impacts: Array.isArray(value.impacts) ? value.impacts : [],
     };
   }
 
@@ -842,6 +868,7 @@
       // Short id of the compared Git commit; empty when the base is not a commit.
       baseCommit: asText(source.baseCommit),
       moduleDiffs: asRecord(source.moduleDiffs),
+      moduleViews: asRecord(source.moduleViews),
       viewErrors: Array.isArray(source.viewErrors) ? source.viewErrors.map((v) => asText(v)) : [],
       sequences,
       contexts: normalizeNetworkViews(source, "contexts", ["person", "system"], "System context"),
@@ -987,7 +1014,130 @@
       incomingByPath,
       searchIndex,
       compare,
+      changes: payload.diff ? deriveChanges(payload, nodes) : null,
     };
+  }
+
+  function viewsOfMode(payload, mode) {
+    return mode === "sequence" ? payload.sequences : payload[INTERPRETED_CONFIG[mode].payloadKey];
+  }
+
+  function viewItems(mode, view) {
+    if (mode === "sequence") return view.steps.map((step, index) => ({ item: step, target: { step: index } }));
+    return [
+      ...view.nodes.map((node) => ({ item: node, target: { type: "node", key: node.id } })),
+      ...view.relationships.map((rel) => ({ item: rel, target: { type: "relationship", key: rel.id } })),
+    ];
+  }
+
+  function changeMark(item) {
+    if (item.change) return asText(item.change.status, "modified");
+    return item.impacts.length ? "indirect" : null;
+  }
+
+  function changeClass(item) {
+    const mark = changeMark(item);
+    return mark ? ` chg-${mark}` : "";
+  }
+
+  function viewItemHash(mode, name, target) {
+    const params = new URLSearchParams({ v: name });
+    if (mode === "sequence") params.set("step", String(target.step));
+    else params.set("isel", interpretedHashRef(target));
+    return `#${mode}?${params}`;
+  }
+
+  function moduleReviewHash(path, isTest) {
+    const ref = `node:file:${path}`;
+    const params = new URLSearchParams({ d: "all", sel: ref, f: "1", fa: ref, fh: "reexport" });
+    if (isTest) params.set("tests", "0");
+    return `#graph?${params}`;
+  }
+
+  function changedSymbolNames(node) {
+    const symbols = { ...asRecord(node.base?.symbols), ...asRecord(node.current?.symbols) };
+    const line = (name) => Number(asRecord(symbols[name]).line) || 0;
+    return Object.entries(asRecord(node.diff?.symbols))
+      .filter(([, entry]) => (asRecord(entry).status || "same") !== "same")
+      .map(([name]) => name)
+      .sort((a, b) => line(a) - line(b) || a.localeCompare(b, "en"));
+  }
+
+  function deriveChanges(payload, nodes) {
+    const viewModes = Object.keys(VIEW_MODE_LABELS);
+    const titles = new Map();
+    const cards = [];
+    const quiet = [];
+    let viewCount = 0;
+    for (const mode of viewModes) {
+      let quietCount = 0;
+      for (const view of viewsOfMode(payload, mode)) {
+        viewCount += 1;
+        titles.set(`${mode}:${view.name}`, view.title);
+        const cells = viewItems(mode, view).map(({ item, target }) => ({
+          label: asText(item.label),
+          target,
+          kind: changeMark(item) || "none",
+        }));
+        const isDirect = (cell) => cell.kind !== "indirect" && cell.kind !== "none";
+        const direct = cells.filter(isDirect).length;
+        const indirect = cells.filter((cell) => cell.kind === "indirect").length;
+        if (!direct && !indirect) {
+          quietCount += 1;
+          continue;
+        }
+        const first = cells.find(isDirect) || cells.find((cell) => cell.kind === "indirect");
+        cards.push({
+          key: `view:${mode}:${view.name}`,
+          mode,
+          name: view.name,
+          title: view.title,
+          cells,
+          direct,
+          indirect,
+          target: first.target,
+          hash: viewItemHash(mode, view.name, first.target),
+        });
+      }
+      if (quietCount) quiet.push({ mode, count: quietCount });
+    }
+    cards.sort(
+      (a, b) =>
+        b.direct - a.direct ||
+        b.indirect - a.indirect ||
+        viewModes.indexOf(a.mode) - viewModes.indexOf(b.mode) ||
+        a.name.localeCompare(b.name, "en")
+    );
+
+    const modules = nodes
+      .filter((node) => node.status !== "same")
+      .map((node) => {
+        const diff = asRecord(payload.moduleDiffs[node.path]);
+        const linked = asRecord(payload.moduleViews[node.path]);
+        const titled = (key) => (Array.isArray(linked[key]) ? linked[key] : []).map((ref) => titles.get(ref) || asText(ref));
+        const views = { direct: titled("direct"), indirect: titled("indirect"), referenced: titled("referenced") };
+        const lines = diff.lines && typeof diff.lines === "object" ? diff.lines : null;
+        const slash = node.path.lastIndexOf("/");
+        return {
+          key: `module:${node.path}`,
+          path: node.path,
+          folder: slash >= 0 ? node.path.slice(0, slash) : "",
+          name: node.path.slice(slash + 1),
+          node,
+          status: node.status,
+          isTest: node.isTest,
+          interface: typeof diff.interface === "boolean" ? diff.interface : null,
+          lines: lines ? { added: Number(lines.added) || 0, removed: Number(lines.removed) || 0 } : null,
+          readable: Array.isArray(diff.rows),
+          symbols: changedSymbolNames(node),
+          views,
+          unreached: !views.direct.length && !views.indirect.length,
+          hash: moduleReviewHash(node.path, node.isTest),
+        };
+      })
+      .sort((a, b) => a.folder.localeCompare(b.folder, "en") || a.name.localeCompare(b.name, "en"));
+
+    return { cards, quiet, viewCount, modules };
   }
 
   const initialDocumentTitle = document.title;
@@ -1057,6 +1207,7 @@
   function renderTabCounts() {
     const activeCount = state.model ? state.model.nodes.filter((n) => n.current).length : 0;
     const counts = {
+      changes: state.model?.changes?.modules.length || 0,
       graph: activeCount,
       treemap: activeCount,
       sequence: state.payload?.sequences.length || 0,
@@ -1065,12 +1216,22 @@
       domain: state.payload?.domains.length || 0,
       state: state.payload?.states.length || 0,
     };
+    const cards = state.model?.changes?.cards || [];
     document.querySelectorAll(".mode-tab").forEach((tab) => {
       const mode = tab.dataset.mode;
+      const dot = tab.querySelector(".tab-change");
+      if (dot) {
+        const ofMode = cards.filter((card) => card.mode === mode);
+        const level = ofMode.some((card) => card.direct) ? "direct" : ofMode.length ? "indirect" : "";
+        dot.className = `tab-change${level ? ` is-${level}` : ""}`;
+        dot.hidden = !level;
+        dot.title = level === "direct" ? "Changed in this diff" : level === "indirect" ? "Reached through imports" : "";
+      }
       const count = counts[mode] || 0;
       $(`${mode}-tab-count`).textContent = count.toLocaleString();
       tab.classList.toggle("is-empty", mode !== "graph" && mode !== "treemap" && count === 0);
       tab.setAttribute("aria-selected", String(mode === state.mode));
+      if (mode === "changes") tab.hidden = !state.model?.changes;
     });
     for (const mode of MODES) {
       $(`${mode}-panel`).hidden = mode !== state.mode;
@@ -1259,16 +1420,12 @@
     const hop1 = expandHop(focusSeeds);
     for (const id of hop1) frontier.add(id);
 
-    let hop2Seeds = new Set();
     if (hops === "reexport") {
-      hop2Seeds = new Set(
-        [...frontier].filter((id) => id.startsWith("file:") && id.endsWith("/__init__.py"))
-      );
+      const isPackageInit = (id) => id === "file:__init__.py" || (id.startsWith("file:") && id.endsWith("/__init__.py"));
+      let seeds = new Set([...frontier].filter(isPackageInit));
+      while (seeds.size) seeds = new Set([...expandHop(seeds)].filter(isPackageInit));
     } else if (hops === "2") {
-      hop2Seeds = frontier;
-    }
-    if (hop2Seeds.size) {
-      expandHop(hop2Seeds);
+      expandHop(frontier);
     }
     return { allowed, matchedKeys };
   }
@@ -2623,13 +2780,11 @@
   // there is nothing to show, such as an unchanged symbol in an export.
   function symbolPopup(node, name) {
     const changes = state.model.compare ? asRecord(node.diff?.symbols) : {};
-    if ((asRecord(changes[name]).status || "same") !== "same") {
-      return { hint: "Show the change in a popup", open: () => openSymbolDiff(node, name) };
-    }
-    if (!state.isStatic && Object.hasOwn(asRecord(node.current?.symbols), name)) {
-      return { hint: "Show the source in a popup", open: () => openSymbolSource(node, name) };
-    }
-    return null;
+    const changed = (asRecord(changes[name]).status || "same") !== "same";
+    if (!changed && (state.isStatic || !Object.hasOwn(asRecord(node.current?.symbols), name))) return null;
+    const hint = changed ? "Show the change in a popup" : "Show the source in a popup";
+    if (EMBED) return { hint, open: () => postToParent("diff", { request: { kind: "symbol", path: node.path, name } }) };
+    return { hint, open: () => (changed ? openSymbolDiff(node, name) : openSymbolSource(node, name)) };
   }
 
   // The module that defines `name` as a class or function, looked up from module `path` and then
@@ -3016,9 +3171,6 @@
   // View and layout are remembered for the session so reopening the popup keeps the reader's choice.
   let diffDialogView = "full";
   let diffDialogLayout = "inline";
-  // What the open popup shows: { title, kind?, path, status?, sides?, subjects: [{ key, label, kind, rows }],
-  // active, message? }. `kind` is the symbol kind shown above the title. `status` is left out where nothing
-  // is compared. `sides` names what the rows compare. `message` replaces the rows while they load or fail.
   let diffDialog = null;
   const DEFAULT_DIFF_SIDES = { base: "Base", current: "Current" };
 
@@ -3246,6 +3398,9 @@
     body.replaceChildren(rendered);
     body.scrollTop = 0;
     body.scrollLeft = 0;
+    if (diffDialog.kind === "module" && view === "full" && compared) {
+      rendered.querySelector(".diff-row.add, .diff-row.del, .diff-half.add, .diff-half.del")?.scrollIntoView({ block: "center" });
+    }
     document.querySelectorAll("[data-dialog-view]").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.dialogView === diffDialogView));
     });
@@ -3255,14 +3410,45 @@
   }
 
   function openDiffDialog(description) {
+    if (EMBED) {
+      postToParent("diff", { request: { kind: "dialog", description } });
+      return;
+    }
     diffDialog = description;
     const title = $("diff-dialog-title");
     title.replaceChildren(description.title);
     if (description.kind) title.prepend(symbolKindLabel(description.kind));
-    $("diff-dialog-path").textContent = description.path;
-    drawDiffDialog();
+    $("diff-dialog-path").textContent = description.path === description.title ? "" : description.path;
+    const nav = description.nav;
+    $("diff-dialog-nav").hidden = !nav;
+    if (nav) {
+      $("diff-dialog-nav-pos").textContent = `${nav.index + 1} / ${nav.total}`;
+      document.querySelectorAll("[data-diff-nav]").forEach((btn) => {
+        const target = nav.index + Number(btn.dataset.diffNav);
+        btn.disabled = target < 0 || target >= nav.total;
+      });
+    }
     const dialog = $("diff-dialog");
     if (!dialog.open) dialog.showModal();
+    drawDiffDialog();
+  }
+
+  function openModuleDiff(path, nav = null) {
+    if (EMBED) {
+      postToParent("diff", { request: { kind: "module", path } });
+      return;
+    }
+    const rows = asRecord(state.payload.moduleDiffs[path]).rows;
+    openDiffDialog({
+      title: path,
+      kind: "module",
+      path,
+      status: state.model.nodeByPath.get(path)?.status || "modified",
+      subjects: [{ key: "source", label: "Source", kind: "source", rows: Array.isArray(rows) ? rows : [] }],
+      active: "source",
+      message: Array.isArray(rows) ? "" : "Source could not be read",
+      nav,
+    });
   }
 
   function openSymbolDiff(node, name) {
@@ -3330,6 +3516,9 @@
   function bindDiffDialog() {
     const dialog = $("diff-dialog");
     $("diff-dialog-close").addEventListener("click", () => dialog.close());
+    document.querySelectorAll("[data-diff-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => diffDialog.nav?.go(Number(btn.dataset.diffNav)));
+    });
     // The dialog fills its own box, so a click whose target is the dialog itself hit the backdrop.
     // The press must start there too: a text drag that ends outside the box also clicks the dialog.
     let pressedBackdrop = false;
@@ -4061,6 +4250,56 @@
     return { width: 248, height };
   }
 
+  function moduleDiffButton(path) {
+    const readable = Array.isArray(asRecord(state.payload.moduleDiffs[path]).rows);
+    const btn = element("button", "action-btn", "Show module diff");
+    btn.type = "button";
+    btn.disabled = !readable;
+    btn.title = readable ? "Show the module diff" : "Source could not be read";
+    btn.addEventListener("click", () => openModuleDiff(path));
+    return btn;
+  }
+
+  function appendChangeBlock(box, rec) {
+    const mark = changeMark(rec);
+    if (!mark) return;
+    box.appendChild(element("div", "inspector-rule"));
+    box.appendChild(element("div", "detail-label", "This change"));
+    if (!rec.change) {
+      box.appendChild(element("span", "change-pill indirect", "Reached through imports"));
+      const list = element("div", "impact-list");
+      for (const impact of rec.impacts) {
+        const names = Array.isArray(impact.names) ? impact.names : [];
+        const through = Array.isArray(impact.through) ? impact.through : [];
+        const row = element("div", "impact-row");
+        row.append(
+          element("div", "impact-via", asText(impact.via)),
+          element("div", "impact-names", names.length ? names.join(", ") : "whole module")
+        );
+        if (through.length) row.appendChild(element("div", "impact-through", `through ${through.join(" → ")}`));
+        row.appendChild(moduleDiffButton(asText(impact.via)));
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+      return;
+    }
+    const isModule = rec.change.scope === "module";
+    box.appendChild(element("span", `change-pill ${mark}`, `${statusLabel(mark)} · ${isModule ? "whole module" : "symbol"}`));
+    const actions = element("div", "inspector-actions");
+    const node = state.model.nodeByPath.get(rec.path);
+    const symbolChanged = node && rec.symbol && (asRecord(asRecord(node.diff?.symbols)[rec.symbol]).status || "same") !== "same";
+    const popup = symbolChanged ? symbolPopup(node, rec.symbol) : null;
+    if (popup) {
+      const btn = element("button", "action-btn", "Show diff");
+      btn.type = "button";
+      btn.title = popup.hint;
+      btn.addEventListener("click", popup.open);
+      actions.appendChild(btn);
+    }
+    if (isModule) actions.appendChild(moduleDiffButton(rec.path));
+    if (actions.childElementCount) box.appendChild(actions);
+  }
+
   function drawEvidencePanel(root, itemRecord, viewNodes, isPreview = false) {
     const box = element("div");
     const isNode = itemRecord.isNode;
@@ -4094,6 +4333,7 @@
       const reason = rec.staleReason === "missing" ? "Evidence removed (missing)" : "Evidence changed (stale)";
       box.appendChild(element("span", "stale-badge", reason));
     }
+    appendChangeBlock(box, rec);
     box.appendChild(element("div", "inspector-rule"));
     box.appendChild(element("div", "detail-label", "Evidence location"));
     const loc = [rec.path, rec.symbol, rec.line ? `L${rec.line}` : ""].filter(Boolean).join(" · ");
@@ -4325,10 +4565,10 @@
       const isSelected =
         (st.selected?.type === "relationship" && st.selected.key === rel.id) ||
         (st.hover?.type === "relationship" && st.hover.key === rel.id);
-      const markerKind = isSelected ? "active" : rel.stale ? "stale" : "normal";
+      const markerKind = isSelected ? "active" : rel.change ? changeMark(rel) : rel.stale ? "stale" : "normal";
 
       const g = svgElement("g", {
-        class: `i-edge${isSelected ? " is-selected" : ""}`,
+        class: `i-edge${changeClass(rel)}${isSelected ? " is-selected" : ""}`,
         "data-i-mode": mode,
         "data-i-type": "relationship",
         "data-i-key": rel.id,
@@ -4405,7 +4645,7 @@
         (st.hover?.type === "node" && st.hover.key === node.id);
 
       const g = svgElement("g", {
-        class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""}${node.stale ? " is-stale" : ""}${isSelected ? " is-selected" : ""}`,
+        class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""}${node.stale ? " is-stale" : ""}${changeClass(node)}${isSelected ? " is-selected" : ""}`,
         transform: `translate(${pos.x + offsetX}, ${pos.y + offsetY})`,
         tabindex: "0",
         role: "button",
@@ -4678,7 +4918,7 @@
       const isSelected = state.sequence.step === idx;
 
       const g = svgElement("g", {
-        class: `sequence-step${isSelected ? " is-selected" : ""}`,
+        class: `sequence-step${changeClass(step)}${isSelected ? " is-selected" : ""}`,
         "data-step-index": String(idx),
         "data-interactive": "true",
       });
@@ -4695,7 +4935,7 @@
         svgElement("path", {
           d,
           class: `sequence-arrow${step.stale ? " stale" : ""}`,
-          "marker-end": `url(#seq-arrow-${step.stale ? "stale" : "normal"})`,
+          "marker-end": `url(#seq-arrow-${step.change ? changeMark(step) : step.stale ? "stale" : "normal"})`,
         })
       );
       if (isSelf) {
@@ -4716,7 +4956,7 @@
       }
       scene.appendChild(g);
 
-      const btn = element("button", "step-button");
+      const btn = element("button", `step-button${changeClass(step)}`);
       btn.type = "button";
       btn.dataset.stepIndex = String(idx);
       btn.setAttribute("aria-current", String(isSelected));
@@ -5195,8 +5435,448 @@
 
   // ---------- App Shell & Polling ----------
 
+  function visibleChangeModules() {
+    const cs = state.changes;
+    const shown = (state.model?.changes?.modules || []).filter(
+      (entry) =>
+        (cs.status === "all" || entry.status === cs.status) &&
+        (cs.nature === "all" || entry.interface === (cs.nature === "interface"))
+    );
+    if (cs.mergeTests) return { main: shown, tests: [] };
+    return { main: shown.filter((entry) => !entry.isTest), tests: shown.filter((entry) => entry.isTest) };
+  }
+
+  function changesModuleQueue() {
+    const { main, tests } = visibleChangeModules();
+    return [...main, ...tests].map((entry) => ({
+      key: entry.key,
+      label: entry.name,
+      sublabel: [entry.folder, entry.lines ? `+${entry.lines.added} −${entry.lines.removed}` : "—"].filter(Boolean).join(" · "),
+      hash: entry.hash,
+    }));
+  }
+
+  function changesViewQueue() {
+    return (state.model?.changes?.cards || []).map((card) => ({
+      key: card.key,
+      label: card.title,
+      sublabel: VIEW_MODE_LABELS[card.mode],
+      hash: card.hash,
+    }));
+  }
+
+  function openModuleDiffAt(entries, index) {
+    openModuleDiff(entries[index].path, {
+      index,
+      total: entries.length,
+      go: (delta) => openModuleDiffAt(entries, index + delta),
+    });
+  }
+
+  function renderChangesSummary(model) {
+    const counts = { added: 0, modified: 0, removed: 0 };
+    for (const entry of model.modules) counts[entry.status] += 1;
+    const directViews = model.cards.filter((card) => card.direct).length;
+    const modules = element("span", "changes-summary-modules");
+    modules.title = "Modules added, modified, removed";
+    modules.append(
+      element("span", "added", `+${counts.added}`),
+      element("span", "modified", `~${counts.modified}`),
+      element("span", "removed", `−${counts.removed}`)
+    );
+    const parts = [element("span", "changes-summary-base", state.payload.baseLabel), modules];
+    if (model.viewCount) {
+      parts.push(
+        element("span", "", `${plural(directViews, "view")} directly affected`),
+        element("span", "", `${model.cards.length - directViews} indirectly`),
+        element("span", "", `${model.modules.filter((entry) => entry.unreached).length} unreached`)
+      );
+    }
+    $("changes-summary").replaceChildren(...parts);
+  }
+
+  function renderChangesViews(model) {
+    const box = $("changes-views");
+    box.replaceChildren();
+    if (!model.viewCount) {
+      const empty = element("p", "changes-note", "No interpreted views. Create them with ");
+      empty.append(element("code", "", "codeviz init"), ".");
+      box.appendChild(empty);
+      return;
+    }
+    if (model.cards.length) {
+      const grid = element("div", "changes-cards");
+      for (const [index, card] of model.cards.entries()) {
+        const button = element("button", "changes-card");
+        button.type = "button";
+        const strip = element("span", "changes-strip");
+        for (const cell of card.cells) {
+          const mark = element("span", `changes-cell cell-${cell.kind}`);
+          mark.title = cell.kind === "none" ? cell.label : `${cell.label} · ${cell.kind}`;
+          strip.appendChild(mark);
+        }
+        button.append(
+          element("span", "changes-card-kind", VIEW_MODE_LABELS[card.mode]),
+          element("span", "changes-card-title", card.title),
+          strip,
+          element("span", "changes-card-summary", `${card.direct} direct · ${card.indirect} indirect`)
+        );
+        button.addEventListener("click", () => openReviewPopup(changesViewQueue, index));
+        grid.appendChild(button);
+      }
+      box.appendChild(grid);
+    }
+    if (model.quiet.length) {
+      const counts = model.quiet.map(({ mode, count }) => `${VIEW_MODE_LABELS[mode]} ${count}`).join(" · ");
+      box.appendChild(element("p", "changes-note", `No impact: ${counts}`));
+    }
+  }
+
+  function renderChangedSymbols(entry) {
+    const list = element("div", "changes-symbols-list");
+    const changes = asRecord(entry.node.diff?.symbols);
+    const symbols = { ...asRecord(entry.node.base?.symbols), ...asRecord(entry.node.current?.symbols) };
+    for (const name of entry.symbols) {
+      const status = asRecord(changes[name]).status;
+      const popup = symbolPopup(entry.node, name);
+      const row = element(popup ? "button" : "div", `symbol-row is-${status}`);
+      const main = element("span", "symbol-main");
+      const kind = asText(asRecord(symbols[name]).kind);
+      if (kind) main.appendChild(symbolKindLabel(kind));
+      const head = element("span", "symbol-title");
+      head.append(element("span", "symbol-name", name), element("span", `symbol-badge ${status}`, SYMBOL_STATUS_LABEL[status]));
+      main.appendChild(head);
+      row.appendChild(main);
+      if (popup) {
+        row.type = "button";
+        row.title = popup.hint;
+        row.addEventListener("click", popup.open);
+      }
+      list.appendChild(row);
+    }
+    return list;
+  }
+
+  function renderChangesModuleRow(entry, entries, showReach) {
+    const cs = state.changes;
+    const counts = entry.node.symbolCounts;
+    const expanded = cs.expanded.has(entry.path);
+    const item = element("div", "changes-item");
+    const row = element("div", "changes-row");
+    const path = element("button", "changes-path", entry.name);
+    path.type = "button";
+    path.title = `Review ${entry.path} in the dependency graph`;
+    const nature =
+      entry.interface === null
+        ? element("span", "changes-nature")
+        : element("span", `changes-nature ${entry.interface ? "is-interface" : "is-internal"}`, entry.interface ? "Interface" : "Internal");
+    const views = element("span", "changes-links");
+    for (const title of entry.views.direct) views.appendChild(element("span", "changes-link is-direct", title));
+    for (const title of entry.views.indirect) views.appendChild(element("span", "changes-link is-indirect", `Indirect: ${title}`));
+    for (const title of entry.views.referenced) views.appendChild(element("span", "changes-link is-referenced", `Referenced: ${title}`));
+    if (showReach && entry.unreached) views.appendChild(element("span", "changes-link is-unreached", "Unreached"));
+    const expand = element("button", "changes-expand", "▸");
+    expand.type = "button";
+    expand.disabled = !entry.symbols.length;
+    expand.setAttribute("aria-expanded", String(expanded));
+    expand.setAttribute("aria-label", `Changed symbols of ${entry.path}`);
+    expand.addEventListener("click", () => {
+      if (expanded) cs.expanded.delete(entry.path);
+      else cs.expanded.add(entry.path);
+      renderChangesModules(state.model.changes);
+    });
+    const symbolCount = element("span", "changes-count", `+${counts.added} ~${counts.modified} −${counts.removed}`);
+    symbolCount.title = "Symbols added, modified, removed";
+    const lineCount = element("span", "changes-count", entry.lines ? `+${entry.lines.added} −${entry.lines.removed}` : "—");
+    lineCount.title = "Lines added, removed";
+    const diff = element("button", "chip-btn changes-diff", "Diff");
+    diff.type = "button";
+    diff.disabled = !entry.readable;
+    diff.title = entry.readable ? "Show the module diff" : "Source could not be read";
+    diff.addEventListener("click", () => openModuleDiffAt(entries, entries.indexOf(entry)));
+    row.append(
+      element("span", `changes-dot ${entry.status}`),
+      path,
+      element("span", `changes-status ${entry.status}`, statusLabel(entry.status)),
+      nature,
+      symbolCount,
+      lineCount,
+      views,
+      expand,
+      diff
+    );
+    row.addEventListener("click", (event) => {
+      if (!event.target.closest("button") || event.target.closest(".changes-path")) {
+        openReviewPopup(changesModuleQueue, entries.indexOf(entry));
+      }
+    });
+    item.appendChild(row);
+    if (expanded && entry.symbols.length) item.appendChild(renderChangedSymbols(entry));
+    return item;
+  }
+
+  function renderChangesModules(model) {
+    const cs = state.changes;
+    document.querySelectorAll("[data-changes-status]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.changesStatus === cs.status));
+    });
+    document.querySelectorAll("[data-changes-nature]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.changesNature === cs.nature));
+    });
+    $("changes-merge-tests").setAttribute("aria-pressed", String(cs.mergeTests));
+    const { main, tests } = visibleChangeModules();
+    const entries = [...main, ...tests];
+    const showReach = model.viewCount > 0;
+    const renderList = (list) => {
+      const wrap = element("div", "changes-list");
+      let folder = null;
+      for (const entry of list) {
+        if (entry.folder !== folder) {
+          folder = entry.folder;
+          wrap.appendChild(element("div", "changes-folder", folder ? `${folder}/` : "./"));
+        }
+        wrap.appendChild(renderChangesModuleRow(entry, entries, showReach));
+      }
+      return wrap;
+    };
+    const box = $("changes-modules");
+    box.replaceChildren();
+    if (!entries.length) {
+      box.appendChild(element("p", "changes-note", model.modules.length ? "No modules match the filters." : "No module changes."));
+      return;
+    }
+    if (main.length) box.appendChild(renderList(main));
+    if (tests.length) {
+      const details = element("details", "changes-tests");
+      details.open = cs.testsOpen;
+      details.addEventListener("toggle", () => {
+        cs.testsOpen = details.open;
+      });
+      details.append(element("summary", "", `Tests (${tests.length})`), renderList(tests));
+      box.appendChild(details);
+    }
+  }
+
+  function renderChanges() {
+    const model = state.model.changes;
+    renderChangesSummary(model);
+    renderChangesViews(model);
+    renderChangesModules(model);
+    syncUrlHash();
+  }
+
+  function bindChangesControls() {
+    const cs = state.changes;
+    const redraw = () => {
+      if (state.model?.changes) renderChangesModules(state.model.changes);
+    };
+    document.querySelectorAll("[data-changes-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cs.status = btn.dataset.changesStatus;
+        redraw();
+      });
+    });
+    document.querySelectorAll("[data-changes-nature]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cs.nature = btn.dataset.changesNature;
+        redraw();
+      });
+    });
+    $("changes-merge-tests").addEventListener("click", () => {
+      cs.mergeTests = !cs.mergeTests;
+      redraw();
+    });
+  }
+
+  const review = {
+    build: null,
+    queue: [],
+    index: 0,
+    current: null,
+    stale: false,
+    visited: new Set(),
+    frame: null,
+    ready: false,
+    hash: "",
+    queueOpen: true,
+  };
+
+  function postToReviewFrame(type, fields = {}) {
+    review.frame.contentWindow.postMessage({ type: `codeviz:${type}`, ...fields }, "*");
+  }
+
+  function sendReviewPayload() {
+    postToReviewFrame("payload", { payload: state.rawPayload, isStatic: state.isStatic, hash: review.hash });
+  }
+
+  function createReviewFrame() {
+    const frame = element("iframe", "review-frame");
+    frame.title = "Change review";
+    if (state.isStatic) {
+      frame.srcdoc = `<!doctype html>\n${pristineExportRoot.outerHTML}`;
+    } else {
+      frame.src = `${window.location.pathname}?embed=1${review.hash}`;
+    }
+    $("review-stage").appendChild(frame);
+    return frame;
+  }
+
+  function openReviewPopup(build, index) {
+    review.build = build;
+    review.queue = build();
+    showReviewItem(index);
+    if (!review.frame) review.frame = createReviewFrame();
+    const dialog = $("review-dialog");
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function showReviewItem(index) {
+    review.index = index;
+    review.current = review.queue[index];
+    review.stale = false;
+    review.hash = review.current.hash;
+    review.visited.add(review.current.key);
+    if (review.ready) postToReviewFrame("navigate", { hash: review.hash });
+    renderReview();
+  }
+
+  function reviewStepTarget(delta) {
+    return review.stale && delta > 0 ? review.index : review.index + delta;
+  }
+
+  function renderReview() {
+    const { queue, index, current, stale } = review;
+    $("review-dialog-title").textContent = current.label;
+    $("review-dialog-sub").textContent = current.sublabel;
+    $("review-stale").hidden = !stale;
+    $("review-pos").textContent = `${stale ? "—" : index + 1} / ${queue.length}`;
+    document.querySelectorAll("[data-review-nav]").forEach((btn) => {
+      const target = reviewStepTarget(Number(btn.dataset.reviewNav));
+      btn.disabled = target < 0 || target >= queue.length;
+    });
+    $("review-loading").hidden = review.ready;
+    $("review-queue-toggle").setAttribute("aria-pressed", String(review.queueOpen));
+    const list = $("review-queue");
+    list.hidden = !review.queueOpen;
+    list.replaceChildren(
+      ...queue.map((item, i) => {
+        const isCurrent = !stale && i === index;
+        const button = element("button", "review-item");
+        button.type = "button";
+        button.classList.toggle("is-current", isCurrent);
+        button.classList.toggle("is-visited", review.visited.has(item.key));
+        if (isCurrent) button.setAttribute("aria-current", "true");
+        button.append(element("span", "review-item-label", item.label), element("span", "review-item-sub", item.sublabel));
+        button.addEventListener("click", () => showReviewItem(i));
+        const row = element("li");
+        row.appendChild(button);
+        return row;
+      })
+    );
+    list.querySelector(".is-current")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function refreshReview() {
+    if (review.ready) sendReviewPayload();
+    if (!$("review-dialog").open) return;
+    review.queue = review.build();
+    const index = review.queue.findIndex((item) => item.key === review.current.key);
+    review.stale = index < 0;
+    if (review.stale) {
+      review.index = Math.min(review.index, review.queue.length);
+    } else {
+      review.index = index;
+      review.current = review.queue[index];
+    }
+    renderReview();
+  }
+
+  function openReviewDiff(request) {
+    if (request.kind === "symbol") {
+      const node = state.model.nodeByPath.get(asText(request.path));
+      if (node) symbolPopup(node, asText(request.name))?.open();
+    } else if (request.kind === "module") {
+      openModuleDiff(asText(request.path));
+    } else if (request.kind === "dialog") {
+      openDiffDialog(asRecord(request.description));
+    }
+  }
+
+  function handleReviewMessage(event) {
+    if (!review.frame || event.source !== review.frame.contentWindow) return;
+    const message = asRecord(event.data);
+    if (message.type === "codeviz:ready") {
+      review.ready = true;
+      $("review-loading").hidden = true;
+      sendReviewPayload();
+    } else if (message.type === "codeviz:close") {
+      $("review-dialog").close();
+    } else if (message.type === "codeviz:diff") {
+      openReviewDiff(asRecord(message.request));
+    }
+  }
+
+  function bindReviewPopup() {
+    window.addEventListener("message", handleReviewMessage);
+    $("review-close").addEventListener("click", () => $("review-dialog").close());
+    document.querySelectorAll("[data-review-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => showReviewItem(reviewStepTarget(Number(btn.dataset.reviewNav))));
+    });
+    $("review-queue-toggle").addEventListener("click", () => {
+      review.queueOpen = !review.queueOpen;
+      renderReview();
+    });
+  }
+
+  function postToParent(type, fields = {}) {
+    window.parent.postMessage({ type: `codeviz:${type}`, ...fields }, "*");
+  }
+
+  function handleEmbedMessage(event) {
+    if (event.source !== window.parent) return;
+    const message = asRecord(event.data);
+    if (message.type === "codeviz:payload") receiveEmbedPayload(message);
+    else if (message.type === "codeviz:navigate") navigateEmbed(asText(message.hash));
+  }
+
+  // A fragment change inside an iframe adds an entry to the top page's history, so a pushed entry would
+  // make the parent's Back button step the hidden iframe instead of the page.
+  function replaceEmbedHash(hash) {
+    window.location.replace(`${window.location.href.split("#")[0]}${hash}`);
+  }
+
+  function receiveEmbedPayload(message) {
+    if (!state.booted && message.hash) replaceEmbedHash(message.hash);
+    state.isStatic = Boolean(message.isStatic);
+    state.rawPayload = message.payload;
+    state.payload = normalizePayload(message.payload);
+    if (state.booted) {
+      renderAll();
+      return;
+    }
+    state.lastSyncedHash = window.location.hash;
+    applyStateFromHash();
+    Promise.resolve(renderAll()).finally(() => {
+      state.booted = true;
+    });
+  }
+
+  function navigateEmbed(hash) {
+    const before = window.location.hash;
+    replaceEmbedHash(hash);
+    if (window.location.hash !== before) return;
+    applyStateFromHash();
+    if (state.mode === "graph") viewports.graph.fitted = false;
+    renderTabCounts();
+    renderActiveMode(true);
+  }
+
   function renderActiveMode(forceFit = false) {
     if (!state.payload) return Promise.resolve();
+    if (state.mode === "changes") {
+      renderChanges();
+      return Promise.resolve();
+    }
     if (state.mode === "graph") return renderGraph(forceFit);
     if (state.mode === "treemap") {
       renderTreemap();
@@ -5210,8 +5890,24 @@
     return Promise.resolve();
   }
 
+  function replaceUrlHash(hash) {
+    if (!EMBED) history.replaceState(null, "", `${window.location.pathname}${window.location.search}${hash}`);
+  }
+
+  function settleModeForPayload() {
+    const mode = availableMode(state.mode);
+    if (mode !== state.mode) {
+      state.mode = mode;
+      replaceUrlHash("");
+    } else if (!state.booted && !EMBED && !window.location.hash && state.payload.diff) {
+      state.mode = "changes";
+      replaceUrlHash("#changes");
+    }
+  }
+
   function renderAll() {
     state.model = deriveModel(state.payload);
+    settleModeForPayload();
     renderProjectIdentity();
     renderMetricsAndNotice();
     renderTabCounts();
@@ -5270,10 +5966,12 @@
         state.signature = sig;
       }
       const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      state.rawPayload = raw;
       state.payload = normalizePayload(raw);
       state.lastUpdatedLabel = now;
       updateLoadStatus(`Updated · ${now}`);
       await Promise.resolve(renderAll());
+      refreshReview();
       if (!state.booted) {
         state.booted = true;
         state.lastSyncedHash = window.location.hash;
@@ -5428,7 +6126,7 @@
 
     document.addEventListener("keydown", (event) => {
       // A modal dialog owns the keyboard; Esc must close it without also clearing the selection behind it.
-      if ($("diff-dialog").open) return;
+      if (document.querySelector("dialog[open]")) return;
       const t = event.target;
       const typing =
         t instanceof HTMLInputElement ||
@@ -5455,7 +6153,9 @@
         }
         updateSequenceSelection(true);
       } else if (event.key === "Escape") {
-        if (state.mode === "graph") {
+        if (EMBED) {
+          postToParent("close");
+        } else if (state.mode === "graph") {
           if (gs.focusOnly) {
             if (gs.selected) {
               gs.selected = null;
@@ -5504,13 +6204,20 @@
   applyStateFromHash();
   bindGlobalControls();
   bindDiffDialog();
+  bindChangesControls();
+  if (!EMBED) bindReviewPopup();
   bindGraphEvents();
   bindSequenceEvents();
   for (const mode of INTERPRETED_MODES) bindInterpretedEvents(mode);
   bindTreemapEvents();
 
-  if (state.isStatic) {
-    state.payload = normalizePayload(window.__CODEVIZ_STATIC_PAYLOAD__);
+  if (EMBED) {
+    document.documentElement.classList.add("is-embed");
+    window.addEventListener("message", handleEmbedMessage);
+    postToParent("ready");
+  } else if (state.isStatic) {
+    state.rawPayload = window.__CODEVIZ_STATIC_PAYLOAD__;
+    state.payload = normalizePayload(state.rawPayload);
     Promise.resolve(renderAll()).finally(() => {
       state.booted = true;
       state.lastSyncedHash = window.location.hash;
