@@ -143,7 +143,7 @@
       state: { name: "", selected: null, hover: null, layout: null, renderGen: 0 },
     },
     treemap: { path: "", selected: null, hover: null, tree: null },
-    changes: { status: "all", nature: "all", mergeTests: false, testsOpen: false, expanded: new Set() },
+    changes: { status: "all", nature: "all", mergeTests: false, testsOpen: false, expanded: new Set(), review: null },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -208,11 +208,14 @@
     });
   }
 
-  function applyStateFromHash() {
+  function splitUrlHash() {
     const raw = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
     const qIdx = raw.indexOf("?");
-    const rawMode = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
-    const rawQuery = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
+    return qIdx >= 0 ? { mode: raw.slice(0, qIdx), query: raw.slice(qIdx + 1) } : { mode: raw, query: "" };
+  }
+
+  function applyStateFromHash() {
+    const { mode: rawMode, query: rawQuery } = splitUrlHash();
     state.mode = MODES.includes(rawMode) ? availableMode(rawMode) : "graph";
 
     const gs = state.graph;
@@ -237,9 +240,11 @@
       state.interpreted[mode].selected = null;
       state.interpreted[mode].hover = null;
     }
+    state.changes.review = null;
     if (!rawQuery) return;
 
     const params = new URLSearchParams(rawQuery);
+    if (state.mode === "changes") state.changes.review = params.get("review");
     const d = params.get("d");
     if (d && ["1", "2", "all", "auto"].includes(d)) gs.depth = d;
     if (params.has("drill")) gs.drillPath = params.get("drill") || "";
@@ -317,19 +322,19 @@
       const st = state.interpreted[state.mode];
       if (st.name) params.set("v", st.name);
       if (st.selected) params.set("isel", interpretedHashRef(st.selected));
+    } else if (state.mode === "changes" && state.changes.review) {
+      params.set("review", state.changes.review);
     }
     const qs = params.toString();
     const nextHash =
-      state.mode === "graph"
-        ? (qs ? `#graph?${qs}` : "")
-        : `#${state.mode}${qs ? `?${qs}` : ""}`;
+      state.mode === "graph" && !qs && !state.payload.diff ? "" : `#${state.mode}${qs ? `?${qs}` : ""}`;
     if (window.location.hash === nextHash) {
       state.lastSyncedHash = nextHash;
       return;
     }
     const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
-    if (historyMode === "replace") history.replaceState(null, "", nextUrl);
-    else history.pushState(null, "", nextUrl);
+    if (historyMode === "replace") history.replaceState(history.state, "", nextUrl);
+    else history.pushState(params.has("review") ? { pushedReview: true } : null, "", nextUrl);
     state.lastSyncedHash = nextHash;
   }
 
@@ -337,10 +342,17 @@
     if (window.location.hash === state.lastSyncedHash) return;
     const prevMode = state.mode;
     const prevGraphSig = graphLayoutSignature();
+    state.lastSyncedHash = window.location.hash;
+    const next = splitUrlHash();
+    if (prevMode === "changes" && next.mode === "changes") {
+      state.changes.review = new URLSearchParams(next.query).get("review");
+      renderReviewPopup();
+      return;
+    }
     state.restoringHistory = true;
     const gen = ++state.restoreGen;
-    state.lastSyncedHash = window.location.hash;
     applyStateFromHash();
+    if (prevMode === "changes") renderReviewPopup();
 
     if (
       prevMode === "graph" &&
@@ -5524,7 +5536,7 @@
     }
     if (model.cards.length) {
       const grid = element("div", "changes-cards");
-      for (const [index, card] of model.cards.entries()) {
+      for (const card of model.cards) {
         const button = element("button", "changes-card");
         button.type = "button";
         const strip = element("span", "changes-strip");
@@ -5539,7 +5551,7 @@
           strip,
           element("span", "changes-card-summary", `${card.direct} direct · ${card.indirect} indirect`)
         );
-        button.addEventListener("click", () => openReviewPopup(changesViewQueue, index));
+        button.addEventListener("click", () => openReviewPopup(card.key));
         grid.appendChild(button);
       }
       box.appendChild(grid);
@@ -5631,7 +5643,7 @@
     );
     row.addEventListener("click", (event) => {
       if (!event.target.closest("button") || event.target.closest(".changes-path")) {
-        openReviewPopup(changesModuleQueue, entries.indexOf(entry));
+        openReviewPopup(entry.key);
       }
     });
     item.appendChild(row);
@@ -5686,6 +5698,7 @@
     renderChangesSummary(model);
     renderChangesViews(model);
     renderChangesModules(model);
+    renderReviewPopup();
     syncUrlHash();
   }
 
@@ -5713,7 +5726,6 @@
   }
 
   const review = {
-    build: null,
     queue: [],
     index: 0,
     current: null,
@@ -5745,23 +5757,61 @@
     return frame;
   }
 
-  function openReviewPopup(build, index) {
-    review.build = build;
-    review.queue = build();
-    showReviewItem(index);
-    if (!review.frame) review.frame = createReviewFrame();
-    const dialog = $("review-dialog");
-    if (!dialog.open) dialog.showModal();
+  function openReviewPopup(key) {
+    state.changes.review = key;
+    syncUrlHash();
+    renderReviewPopup();
   }
 
   function showReviewItem(index) {
-    review.index = index;
-    review.current = review.queue[index];
-    review.stale = false;
-    review.hash = review.current.hash;
-    review.visited.add(review.current.key);
-    if (review.ready) postToReviewFrame("navigate", { hash: review.hash });
+    state.changes.review = review.queue[index].key;
+    syncUrlHash("replace");
+    renderReviewPopup(true);
+  }
+
+  function handleReviewClose() {
+    if (!state.changes.review) return;
+    if (history.state?.pushedReview) {
+      history.back();
+      return;
+    }
+    state.changes.review = null;
+    syncUrlHash("replace");
+  }
+
+  function renderReviewPopup(renavigate = false) {
+    const dialog = $("review-dialog");
+    const key = state.changes.review;
+    if (!key) {
+      if (dialog.open) dialog.close();
+      return;
+    }
+    const queue = (key.startsWith("module:") ? changesModuleQueue : changesViewQueue)();
+    const index = queue.findIndex((item) => item.key === key);
+    const shown = dialog.open && review.current?.key === key;
+    if (index < 0 && !shown) {
+      state.changes.review = null;
+      replaceUrlHash("#changes");
+      state.lastSyncedHash = window.location.hash;
+      if (dialog.open) dialog.close();
+      return;
+    }
+    review.queue = queue;
+    review.stale = index < 0;
+    if (review.stale) {
+      review.index = Math.min(review.index, queue.length);
+    } else {
+      review.index = index;
+      review.current = queue[index];
+      if (renavigate || !shown) {
+        review.hash = review.current.hash;
+        review.visited.add(key);
+        if (review.ready) postToReviewFrame("navigate", { hash: review.hash });
+      }
+    }
     renderReview();
+    if (!review.frame) review.frame = createReviewFrame();
+    if (!dialog.open) dialog.showModal();
   }
 
   function reviewStepTarget(delta) {
@@ -5800,21 +5850,6 @@
     list.querySelector(".is-current")?.scrollIntoView({ block: "nearest" });
   }
 
-  function refreshReview() {
-    if (review.ready) sendReviewPayload();
-    if (!$("review-dialog").open) return;
-    review.queue = review.build();
-    const index = review.queue.findIndex((item) => item.key === review.current.key);
-    review.stale = index < 0;
-    if (review.stale) {
-      review.index = Math.min(review.index, review.queue.length);
-    } else {
-      review.index = index;
-      review.current = review.queue[index];
-    }
-    renderReview();
-  }
-
   function openReviewDiff(request) {
     if (request.kind === "symbol") {
       const node = state.model.nodeByPath.get(asText(request.path));
@@ -5842,6 +5877,7 @@
 
   function bindReviewPopup() {
     window.addEventListener("message", handleReviewMessage);
+    $("review-dialog").addEventListener("close", handleReviewClose);
     $("review-close").addEventListener("click", () => $("review-dialog").close());
     document.querySelectorAll("[data-review-nav]").forEach((btn) => {
       btn.addEventListener("click", () => showReviewItem(reviewStepTarget(Number(btn.dataset.reviewNav))));
@@ -5995,7 +6031,7 @@
       state.lastUpdatedLabel = now;
       updateLoadStatus(`Updated · ${now}`);
       await Promise.resolve(renderAll());
-      refreshReview();
+      if (review.ready) sendReviewPayload();
       if (!state.booted) {
         state.booted = true;
         state.lastSyncedHash = window.location.hash;
