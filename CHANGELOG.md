@@ -2,6 +2,24 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- With `--diff`, the viewer opens on a new **Changes** tab. It has a card for each interpreted view that the change reaches. It also lists the changed modules by folder, with symbol and line counts, an **Interface** or **Internal** badge, and the views that cite each module. **Unreached** marks a module whose change reaches no view. Status and nature filters narrow the list, and test modules fold into `Tests (N)`.
+- **Diff** on a changed module opens the diff of the whole file, with **Prev** and **Next** buttons for the other listed modules.
+- Clicking a view card or a module row opens a review popup. It shows the module in the dependency graph, or the view at its first changed item, next to a queue of the other items. The popup leaves the other tabs as they were, and moving inside it adds no entries to the browser history.
+- Interpreted views mark each step, node, and relationship that the change reaches. A status color means that the code its evidence points to changed. A dashed mark means that this code imports a changed symbol or module, directly or through `__init__.py` re-exports. The inspector and the step detail explain the mark and open the diff, and a dot marks each tab whose views changed.
+- The `--diff` payload has a new `moduleViews` field. Each `moduleDiffs` entry has `rows`, `lines`, and `interface`, and view items have `change` or `impacts`. An `--export` file holds its payload in `<script id="codeviz-payload">`.
+
+### Changed
+
+- The `1-hop (through __init__)` focus depth in the dependency graph follows nested `__init__.py` re-exports to the end, a root `__init__.py` included. Before, it expanded only once from the package `__init__.py` files one hop away, and never from a root `__init__.py`.
+
+### Fixed
+
+- A link to a selected relationship in an interpreted view restores the selection. The viewer wrote such a link as `isel=relationship:<id>`, which it could not read back, and now writes `isel=edge:<id>`.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

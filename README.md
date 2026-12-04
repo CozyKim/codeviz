@@ -17,7 +17,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 - **No server, no install, no network.** Double-click the file and it opens in any modern browser, even offline.
 - **Easy to share.** Attach it to a pull request, an issue, a chat thread, or an email, or drop it on any static host.
 - **Same viewer as the live mode.** Search, zoom, drill-down, focus mode, and the evidence inspector all work in the exported file.
-- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture.
+- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs.
 
 👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. The diagram screenshots on this page were taken from that file with all network access blocked.
 
@@ -81,7 +81,16 @@ The `Response` body lifecycle, including the errors raised when a consumed strea
 python3 scripts/codeviz.py --project path/to/your/repo --diff --base main
 ```
 
-`--diff` compares the working tree with a Git revision. The module inspector marks each symbol as added, modified, or removed, and shows its kind (`class`, `function`, `method`, or `property`) above the name. Click a changed symbol to see its source diff with Python syntax colors, either in full or as hunks only, in an inline or split layout.
+`--diff` compares the working tree with a Git revision, and the viewer opens on a **Changes** tab with two lists.
+
+- **BUSINESS VIEWS** has a card for each agent-made view that the change reaches. The card has one cell per step, node, or relationship. A cell takes the status color when the code that its evidence points to changed. It gets a dashed outline when that code imports a changed symbol or module, directly or through `__init__.py` re-exports.
+- **CODE CHANGES** lists the added, modified, and removed modules by folder, with tests folded away. Each row counts the changed symbols and lines and names the views that cite the module. An **Interface** badge means that the module, one of its symbols, or one of its imported modules was added or removed. Any other change is **Internal**. **Unreached** marks a module whose change reaches no view. **Diff** opens the diff of the whole file.
+
+Click a card or a row to review the changes one at a time. A popup shows the module in the dependency graph, focused on its neighbors, or the view with its first changed item selected. Move through the items with the arrows or the queue at the side. The tabs behind the popup stay as you left them.
+
+The views carry the same marks, and a dot on a tab shows that its views changed. Select a marked item to see what changed, or which imports reach it, and open the diff from there. These marks compare with the `--base` revision. The `stale` marks still compare with the code at the time the view was saved.
+
+In the dependency graph, the module inspector marks each symbol as added, modified, or removed, and shows its kind (`class`, `function`, `method`, or `property`) above the name. Click a changed symbol to see its source diff with Python syntax colors, either in full or as hunks only, in an inline or split layout.
 
 ![Source diff of RequestEncodingMixin._encode_files with a copied line reference](docs/images/diff.png)
 
@@ -124,7 +133,7 @@ python3 codeviz/scripts/codeviz.py --project path/to/your/repo
 python3 scripts/codeviz.py init --project <root>                      # static analysis + checklist of missing views
 python3 scripts/codeviz.py --project <root>                           # live local viewer (127.0.0.1)
 python3 scripts/codeviz.py --project <root> --export out.html         # single offline HTML file
-python3 scripts/codeviz.py --project <root> --diff [--base <rev>]     # compare the working tree with HEAD (or <rev>)
+python3 scripts/codeviz.py --project <root> --diff [--base <rev>]     # compare the working tree with HEAD (or <rev>), starting on the Changes tab
 python3 scripts/codeviz.py --project <root> --refresh <type> --input view.json   # validate and save a diagram
 python3 scripts/codeviz.py inspect --project <root> --symbols          # light listing of files and symbols
 python3 scripts/codeviz.py changes --project <root> [--base <rev>]      # stale views + code changes since HEAD (or <rev>), as JSON
