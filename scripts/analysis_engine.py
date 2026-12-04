@@ -212,15 +212,24 @@ def symbol_lines(content: bytes, relpath: str) -> dict[str, list[tuple[int, str]
     """
 
     source, _, collector = _visit_source(content, relpath)
-    # ``ast`` numbers lines by \n, \r\n and \r only; ``str.splitlines`` would also
-    # split on form feeds and Unicode separators and shift every later line number.
-    lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = _split_lines(source)
     result: dict[str, list[tuple[int, str]]] = {}
     for qualname, start_line, end_line in collector.spans:
         result.setdefault(qualname, []).extend(
             (number, lines[number - 1]) for number in range(start_line, end_line + 1)
         )
     return result
+
+
+def file_lines(content: bytes, relpath: str) -> list[tuple[int, str]]:
+    """Return every line of *content* as ``(line_number, text)`` pairs.
+
+    Lines split on ``\\n``, ``\\r\\n`` and ``\\r`` only, matching ``ast`` line numbers,
+    and a final line terminator adds no empty line.  The source is decoded but not
+    parsed; decoding failures raise ``SyntaxError`` or ``UnicodeError``.
+    """
+
+    return list(enumerate(_split_lines(_decode_source(content)), 1))
 
 
 def read_sources(
@@ -607,11 +616,24 @@ def _parse_source(content: bytes, relpath: str) -> _ParsedSource:
     return parsed
 
 
+def _decode_source(content: bytes) -> str:
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
+    return content.decode(encoding)
+
+
+def _split_lines(source: str) -> list[str]:
+    # ``ast`` numbers lines by \n, \r\n and \r only; ``str.splitlines`` would also
+    # split on form feeds and Unicode separators and shift every later line number.
+    lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _visit_source(
     content: bytes, relpath: str
 ) -> tuple[str, ast.Module, "_SymbolAndImportCollector"]:
-    encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
-    source = content.decode(encoding)
+    source = _decode_source(content)
     tree = ast.parse(source, filename=relpath)
     collector = _SymbolAndImportCollector(source)
     collector.visit(tree)

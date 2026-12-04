@@ -1,0 +1,491 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import analysis_engine as ae
+import view_impact
+
+
+def module(file_hash, symbols=None):
+    return {
+        "hash": file_hash,
+        "symbols": {name: {"hash": digest} for name, digest in (symbols or {}).items()},
+    }
+
+
+def edge(source, target, names=(), type_only=False):
+    return {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
+
+
+def graph(nodes, edges=()):
+    return {"nodes": nodes, "edges": {f"{e['source']}|{e['target']}": e for e in edges}}
+
+
+def change_index(base_nodes, current_nodes, edges=()):
+    return view_impact.ChangeIndex(graph(current_nodes, edges), graph(base_nodes))
+
+
+class EvidenceChangeTests(unittest.TestCase):
+    def test_symbol_evidence_takes_the_symbol_status(self):
+        index = change_index(
+            {"a.py": module("1", {"f": "x", "g": "y"})},
+            {"a.py": module("2", {"f": "x2", "h": "z"})},
+        )
+        self.assertEqual(index.evidence_change("a.py", "f"), {"status": "modified", "scope": "symbol"})
+        self.assertEqual(index.evidence_change("a.py", "g"), {"status": "removed", "scope": "symbol"})
+        self.assertEqual(index.evidence_change("a.py", "h"), {"status": "added", "scope": "symbol"})
+
+    def test_unchanged_symbol_in_a_changed_module_has_no_change(self):
+        index = change_index(
+            {"a.py": module("1", {"f": "x", "g": "y"})},
+            {"a.py": module("2", {"f": "x", "g": "y2"})},
+        )
+        self.assertIsNone(index.evidence_change("a.py", "f"))
+        self.assertEqual(index.evidence_change("a.py", "g"), {"status": "modified", "scope": "symbol"})
+
+    def test_path_only_evidence_uses_the_module_status_with_module_scope(self):
+        index = change_index(
+            {"a.py": module("1"), "old.py": module("3"), "same.py": module("s")},
+            {"a.py": module("2"), "new.py": module("4"), "same.py": module("s")},
+        )
+        self.assertEqual(index.evidence_change("a.py", ""), {"status": "modified", "scope": "module"})
+        self.assertEqual(index.evidence_change("new.py", ""), {"status": "added", "scope": "module"})
+        self.assertEqual(index.evidence_change("old.py", ""), {"status": "removed", "scope": "module"})
+        self.assertIsNone(index.evidence_change("same.py", ""))
+
+    def test_non_python_evidence_has_no_change(self):
+        index = change_index({"a.py": module("1")}, {"a.py": module("2")})
+        self.assertIsNone(index.evidence_change("README.md", ""))
+        self.assertIsNone(index.evidence_change("README.md", "Intro"))
+
+    def test_removed_module_marks_its_symbols_removed(self):
+        index = change_index({"old.py": module("1", {"f": "x"})}, {})
+        self.assertEqual(index.evidence_change("old.py", "f"), {"status": "removed", "scope": "symbol"})
+
+    def test_method_change_marks_its_class_modified(self):
+        with tempfile.TemporaryDirectory() as base_dir, tempfile.TemporaryDirectory() as current_dir:
+            source = "class Foo:\n    def bar(self):\n        return {}\n\n\ndef other():\n    return 0\n"
+            (Path(base_dir) / "mod.py").write_text(source.format(1), encoding="utf-8")
+            (Path(current_dir) / "mod.py").write_text(source.format(2), encoding="utf-8")
+            index = view_impact.ChangeIndex(ae.analyze(Path(current_dir)), ae.analyze(Path(base_dir)))
+        self.assertEqual(index.evidence_change("mod.py", "Foo"), {"status": "modified", "scope": "symbol"})
+        self.assertEqual(index.evidence_change("mod.py", "Foo.bar"), {"status": "modified", "scope": "symbol"})
+        self.assertIsNone(index.evidence_change("mod.py", "other"))
+
+    def test_changed_modules_lists_hash_or_presence_differences(self):
+        index = change_index(
+            {"a.py": module("1"), "old.py": module("3"), "same.py": module("s")},
+            {"a.py": module("2"), "new.py": module("4"), "same.py": module("s")},
+        )
+        self.assertEqual(index.changed_modules, ["a.py", "new.py", "old.py"])
+
+
+def impact(via, names=(), scope="symbol", through=()):
+    return {"via": via, "through": list(through), "names": list(names), "scope": scope}
+
+
+class EvidenceImpactsTests(unittest.TestCase):
+    def test_import_of_a_changed_symbol_is_symbol_scope(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x", "bar": "y"})},
+            {"m.py": module("m"), "d.py": module("2", {"foo": "x2", "bar": "y"})},
+            [edge("m.py", "d.py", ["foo"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", ["foo"])])
+
+    def test_import_of_an_unchanged_sibling_is_not_an_impact(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x", "bar": "y"})},
+            {"m.py": module("m"), "d.py": module("2", {"foo": "x", "bar": "y2"})},
+            [edge("m.py", "d.py", ["foo"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_type_only_edge_is_ignored(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x"})},
+            {"m.py": module("m"), "d.py": module("2", {"foo": "x2"})},
+            [edge("m.py", "d.py", ["foo"], type_only=True)],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_names_pass_through_nested_init_files(self):
+        same = {
+            "m.py": module("m"),
+            "shop/__init__.py": module("s"),
+            "shop/payments/__init__.py": module("p"),
+        }
+        index = change_index(
+            {**same, "shop/payments/refund.py": module("1", {"refund_order": "x"})},
+            {**same, "shop/payments/refund.py": module("2", {"refund_order": "x2"})},
+            [
+                edge("m.py", "shop/__init__.py", ["refund_order"]),
+                edge("shop/__init__.py", "shop/payments/__init__.py", ["refund_order"]),
+                edge("shop/payments/__init__.py", "shop/payments/refund.py", ["refund_order"]),
+            ],
+        )
+        self.assertEqual(
+            index.evidence_impacts("m.py"),
+            [
+                impact(
+                    "shop/payments/refund.py",
+                    ["refund_order"],
+                    through=["shop/__init__.py", "shop/payments/__init__.py"],
+                )
+            ],
+        )
+
+    def test_root_init_file_passes_names_through(self):
+        same = {"m.py": module("m"), "__init__.py": module("i")}
+        index = change_index(
+            {**same, "sub.py": module("1", {"Foo": "x"})},
+            {**same, "sub.py": module("2", {"Foo": "x2"})},
+            [edge("m.py", "__init__.py", ["Foo"]), edge("__init__.py", "sub.py", ["Foo"])],
+        )
+        self.assertEqual(
+            index.evidence_impacts("m.py"), [impact("sub.py", ["Foo"], through=["__init__.py"])]
+        )
+
+    def test_init_chain_stops_at_an_unchanged_sibling(self):
+        same = {"admin.py": module("a"), "orders/__init__.py": module("o")}
+        index = change_index(
+            {**same, "orders/service.py": module("1", {"cancel_order": "c", "place_order": "p"})},
+            {**same, "orders/service.py": module("2", {"cancel_order": "c", "place_order": "p2"})},
+            [
+                edge("admin.py", "orders/__init__.py", ["cancel_order"]),
+                edge("orders/__init__.py", "orders/service.py", ["cancel_order", "place_order"]),
+            ],
+        )
+        self.assertEqual(index.evidence_impacts("admin.py"), [])
+
+    def test_module_import_without_names_is_module_scope(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x"})},
+            {"m.py": module("m"), "d.py": module("2", {"foo": "x2"})},
+            [edge("m.py", "d.py")],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", scope="module")])
+
+    def test_star_import_takes_the_changed_names(self):
+        index = change_index(
+            {
+                "m.py": module("m"),
+                "d.py": module("1", {"foo": "x", "gone": "g", "Cls": "c", "Cls.run": "r", "same": "s"}),
+            },
+            {
+                "m.py": module("m"),
+                "d.py": module("2", {"foo": "x2", "Cls": "c2", "Cls.run": "r2", "same": "s"}),
+            },
+            [edge("m.py", "d.py", ["*"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", ["Cls", "foo", "gone"])])
+
+    def test_star_import_of_top_level_code_change_is_module_scope(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x"})},
+            {"m.py": module("m"), "d.py": module("2", {"foo": "x"})},
+            [edge("m.py", "d.py", ["*"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", scope="module")])
+
+    def test_constant_import_from_a_changed_module_is_module_scope(self):
+        index = change_index(
+            {"m.py": module("m"), "models.py": module("1", {"Order": "o"})},
+            {"m.py": module("m"), "models.py": module("2", {"Order": "o"})},
+            [edge("m.py", "models.py", ["TAX_RATE"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", scope="module")])
+
+    def test_removed_symbol_import_stays_symbol_scope(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"foo": "x", "bar": "y"})},
+            {"m.py": module("m"), "d.py": module("2", {"bar": "y"})},
+            [edge("m.py", "d.py", ["foo"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", ["foo"])])
+
+    def test_from_package_import_submodule_does_not_spread_to_siblings(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("i"), "pkg/sub.py": module("s")}
+        index = change_index(
+            {**same, "pkg/other.py": module("1", {"X": "x"})},
+            {**same, "pkg/other.py": module("2", {"X": "x2"})},
+            [
+                edge("m.py", "pkg/__init__.py"),
+                edge("m.py", "pkg/sub.py"),
+                edge("pkg/__init__.py", "pkg/other.py", ["X"]),
+            ],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_changed_package_init_is_reached_even_with_a_submodule_import(self):
+        same = {"m.py": module("m"), "pkg/sub.py": module("s")}
+        index = change_index(
+            {**same, "pkg/__init__.py": module("1"), "pkg/other.py": module("1", {"X": "x"})},
+            {**same, "pkg/__init__.py": module("2"), "pkg/other.py": module("2", {"X": "x2"})},
+            [
+                edge("m.py", "pkg/__init__.py"),
+                edge("m.py", "pkg/sub.py"),
+                edge("pkg/__init__.py", "pkg/other.py", ["X"]),
+            ],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("pkg/__init__.py", scope="module")])
+
+    def test_plain_package_import_spreads_at_module_scope(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
+        index = change_index(
+            {**same, "pkg/other.py": module("1", {"X": "x"})},
+            {**same, "pkg/other.py": module("2", {"X": "x2"})},
+            [edge("m.py", "pkg/__init__.py"), edge("pkg/__init__.py", "pkg/other.py", ["X"])],
+        )
+        self.assertEqual(
+            index.evidence_impacts("m.py"),
+            [impact("pkg/other.py", scope="module", through=["pkg/__init__.py"])],
+        )
+
+    def test_reexported_submodule_name_spreads_at_module_scope(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
+        edges = [edge("pkg/__init__.py", "pkg/impl/helpers.py")]
+        base = {**same, "pkg/impl/helpers.py": module("1", {"f": "x"})}
+        current = {**same, "pkg/impl/helpers.py": module("2", {"f": "x2"})}
+        index = change_index(base, current, [edge("m.py", "pkg/__init__.py", ["helpers"]), *edges])
+        self.assertEqual(
+            index.evidence_impacts("m.py"),
+            [impact("pkg/impl/helpers.py", scope="module", through=["pkg/__init__.py"])],
+        )
+        index = change_index(base, current, [edge("m.py", "pkg/__init__.py", ["other"]), *edges])
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_alias_that_breaks_the_name_chain_has_no_impact(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
+        index = change_index(
+            {**same, "pkg/sub.py": module("1", {"Foo": "x"})},
+            {**same, "pkg/sub.py": module("2", {"Foo": "x2"})},
+            [edge("m.py", "pkg/__init__.py", ["Bar"]), edge("pkg/__init__.py", "pkg/sub.py", ["Foo"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_init_constant_import_does_not_reach_changed_siblings(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
+        index = change_index(
+            {**same, "pkg/sub.py": module("1", {"Foo": "x"})},
+            {**same, "pkg/sub.py": module("2", {"Foo": "x2"})},
+            [edge("m.py", "pkg/__init__.py", ["VERSION"]), edge("pkg/__init__.py", "pkg/sub.py", ["Foo"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_reexported_name_of_a_changed_init_is_not_a_constant(self):
+        same = {"m.py": module("m"), "pkg/sub.py": module("s", {"Foo": "x"})}
+        edges = [edge("pkg/__init__.py", "pkg/sub.py", ["Foo"])]
+        index = change_index(
+            {**same, "pkg/__init__.py": module("1")},
+            {**same, "pkg/__init__.py": module("2")},
+            [edge("m.py", "pkg/__init__.py", ["Foo"]), *edges],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+        index = change_index(
+            {**same, "pkg/__init__.py": module("1")},
+            {**same, "pkg/__init__.py": module("2")},
+            [edge("m.py", "pkg/__init__.py", ["Foo", "VERSION"]), *edges],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("pkg/__init__.py", scope="module")])
+
+    def test_init_import_cycle_terminates(self):
+        same = {
+            "m.py": module("m"),
+            "pkg/__init__.py": module("p"),
+            "pkg/inner/__init__.py": module("i"),
+            "pkg/sub.py": module("s"),
+        }
+        index = change_index(
+            {**same, "pkg/inner/impl.py": module("1", {"Foo": "x"})},
+            {**same, "pkg/inner/impl.py": module("2", {"Foo": "x2"})},
+            [
+                edge("m.py", "pkg/__init__.py", ["Foo"]),
+                edge("pkg/__init__.py", "pkg/inner/__init__.py", ["*"]),
+                edge("pkg/__init__.py", "pkg/sub.py", ["*"]),
+                edge("pkg/inner/__init__.py", "pkg/__init__.py", ["*"]),
+                edge("pkg/inner/__init__.py", "pkg/inner/impl.py", ["Foo"]),
+                edge("pkg/sub.py", "pkg/__init__.py", ["Foo"]),
+            ],
+        )
+        self.assertEqual(
+            index.evidence_impacts("m.py"),
+            [impact("pkg/inner/impl.py", ["Foo"], through=["pkg/__init__.py", "pkg/inner/__init__.py"])],
+        )
+
+    def test_path_only_init_evidence_reaches_its_reexported_change(self):
+        same = {"pkg/__init__.py": module("i")}
+        index = change_index(
+            {**same, "pkg/sub.py": module("1", {"Foo": "x"})},
+            {**same, "pkg/sub.py": module("2", {"Foo": "x2"})},
+            [edge("pkg/__init__.py", "pkg/sub.py", ["Foo"])],
+        )
+        self.assertIsNone(index.evidence_change("pkg/__init__.py", ""))
+        self.assertEqual(index.evidence_impacts("pkg/__init__.py"), [impact("pkg/sub.py", ["Foo"])])
+
+    def test_two_routes_to_one_module_merge(self):
+        same = {"m.py": module("m"), "pkg/__init__.py": module("p"), "q/__init__.py": module("q")}
+        index = change_index(
+            {**same, "d.py": module("1", {"foo": "f", "bar": "b"})},
+            {**same, "d.py": module("2", {"foo": "f2", "bar": "b2"})},
+            [
+                edge("m.py", "q/__init__.py", ["bar"]),
+                edge("m.py", "pkg/__init__.py"),
+                edge("m.py", "d.py", ["foo"]),
+                edge("pkg/__init__.py", "d.py", ["bar"]),
+                edge("q/__init__.py", "d.py", ["bar"]),
+            ],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", ["bar", "foo"], scope="module")])
+
+    def test_impacts_are_sorted_by_via(self):
+        same = {"m.py": module("m")}
+        index = change_index(
+            {**same, "z.py": module("1", {"f": "x"}), "b.py": module("1", {"f": "x"})},
+            {**same, "z.py": module("2", {"f": "x2"}), "b.py": module("2", {"f": "x2"})},
+            [edge("m.py", "z.py", ["f"]), edge("m.py", "b.py", ["f"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("b.py", ["f"]), impact("z.py", ["f"])])
+
+    def test_evidence_outside_the_current_graph_has_no_impacts(self):
+        index = change_index(
+            {"old.py": module("1"), "d.py": module("1", {"foo": "x"})},
+            {"d.py": module("2", {"foo": "x2"})},
+        )
+        self.assertEqual(index.evidence_impacts("old.py"), [])
+        self.assertEqual(index.evidence_impacts("README.md"), [])
+
+
+def fixture_index():
+    same = {"api/routes.py": module("r", {"create_order": "c"})}
+    base = {
+        **same,
+        "orders/service.py": module("1", {"place_order": "p", "cancel_order": "c"}),
+        "orders/models.py": module("1", {"Order": "o"}),
+        "inventory/reserve.py": module("1", {"reserve": "r"}),
+    }
+    current = {
+        **same,
+        "orders/service.py": module("2", {"place_order": "p2", "cancel_order": "c"}),
+        "orders/models.py": module("2", {"Order": "o"}),
+        "utils/retry.py": module("1", {"retry": "r"}),
+    }
+    edges = [
+        edge("api/routes.py", "orders/service.py", ["place_order"]),
+        edge("api/routes.py", "orders/models.py", ["TAX_RATE"]),
+    ]
+    return change_index(base, current, edges)
+
+
+def fixture_views():
+    return {
+        "sequence": [
+            {
+                "name": "place-order",
+                "steps": [
+                    {"path": "api/routes.py", "symbol": "create_order"},
+                    {"path": "orders/service.py", "symbol": "place_order"},
+                    {"path": "inventory/reserve.py", "symbol": "reserve"},
+                ],
+            }
+        ],
+        "domain": [
+            {
+                "name": "orders",
+                "nodes": [
+                    {"id": "order", "path": "orders/models.py", "symbol": "Order"},
+                    {"id": "service", "path": "orders/service.py"},
+                ],
+                "relationships": [{"path": "orders/service.py", "symbol": "place_order"}],
+            }
+        ],
+        "state": [
+            {
+                "name": "lifecycle",
+                "nodes": [{"id": "new", "path": "README.md"}],
+                "relationships": [{"path": "api/routes.py", "symbol": "create_order"}],
+            }
+        ],
+        "context": [],
+        "dataflow": [],
+    }
+
+
+class AnnotateViewsTests(unittest.TestCase):
+    def test_item_with_a_direct_change_gets_no_impacts(self):
+        index = change_index(
+            {"m.py": module("1", {"f": "x"}), "d.py": module("1", {"foo": "y"})},
+            {"m.py": module("2", {"f": "x2"}), "d.py": module("2", {"foo": "y2"})},
+            [edge("m.py", "d.py", ["foo"])],
+        )
+        views = {"sequence": [{"name": "flow", "steps": [{"path": "m.py", "symbol": "f"}]}]}
+        view_impact.annotate_views(index, views)
+        step = views["sequence"][0]["steps"][0]
+        self.assertEqual(step["change"], {"status": "modified", "scope": "symbol"})
+        self.assertNotIn("impacts", step)
+
+    def test_items_without_change_or_impact_get_no_keys(self):
+        views = fixture_views()
+        view_impact.annotate_views(fixture_index(), views)
+        untouched = [
+            views["domain"][0]["nodes"][0],
+            views["state"][0]["nodes"][0],
+        ]
+        for item in untouched:
+            self.assertNotIn("change", item)
+            self.assertNotIn("impacts", item)
+        self.assertEqual(
+            views["state"][0]["relationships"][0]["impacts"],
+            [impact("orders/models.py", scope="module"), impact("orders/service.py", ["place_order"])],
+        )
+
+    def test_module_views_split_direct_indirect_and_referenced(self):
+        views = fixture_views()
+        module_views = view_impact.annotate_views(fixture_index(), views)
+        self.assertEqual(
+            module_views,
+            {
+                "inventory/reserve.py": {"direct": ["sequence:place-order"], "indirect": [], "referenced": []},
+                "orders/models.py": {
+                    "direct": [],
+                    "indirect": ["sequence:place-order", "state:lifecycle"],
+                    "referenced": ["domain:orders"],
+                },
+                "orders/service.py": {
+                    "direct": ["domain:orders", "sequence:place-order"],
+                    "indirect": ["state:lifecycle"],
+                    "referenced": [],
+                },
+                "utils/retry.py": {"direct": [], "indirect": [], "referenced": []},
+            },
+        )
+        steps = views["sequence"][0]["steps"]
+        self.assertEqual(steps[1]["change"], {"status": "modified", "scope": "symbol"})
+        self.assertEqual(steps[2]["change"], {"status": "removed", "scope": "symbol"})
+        self.assertEqual(
+            views["domain"][0]["nodes"][1]["change"], {"status": "modified", "scope": "module"}
+        )
+
+    def test_view_citing_only_unchanged_symbols_of_a_changed_module_is_referenced(self):
+        index = change_index(
+            {"models.py": module("1", {"Order": "o"})}, {"models.py": module("2", {"Order": "o"})}
+        )
+        views = {"domain": [{"name": "orders", "nodes": [{"path": "models.py", "symbol": "Order"}], "relationships": []}]}
+        self.assertEqual(
+            view_impact.annotate_views(index, views),
+            {"models.py": {"direct": [], "indirect": [], "referenced": ["domain:orders"]}},
+        )
+
+    def test_unreached_module_has_empty_lists(self):
+        index = change_index({}, {"retry.py": module("1", {"retry": "r"})})
+        views = {"sequence": [{"name": "flow", "steps": [{"path": "README.md"}]}]}
+        self.assertEqual(
+            view_impact.annotate_views(index, views),
+            {"retry.py": {"direct": [], "indirect": [], "referenced": []}},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

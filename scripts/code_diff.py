@@ -12,7 +12,7 @@ import hashlib
 from pathlib import Path
 from typing import Sequence
 
-from analysis_engine import read_sources, symbol_lines
+from analysis_engine import file_lines, read_sources, symbol_lines
 
 Line = tuple[int | None, str]
 Row = list[str | int | None]
@@ -85,12 +85,9 @@ def module_diffs(
 ) -> dict[str, dict[str, object]]:
     """Return line diffs for every module whose content differs between the graphs.
 
-    The result maps a project-relative path to ``{"doc": rows | None, "symbols":
-    {qualname: {"status", "rows", "docRows"?}}}``.  ``revision`` names the Git
-    revision *base_graph* was analysed at, or is ``None`` when the base side is
-    empty and nothing is read from Git.  A module whose source cannot be read or
-    parsed, or no longer matches the hash its graph recorded because the file
-    changed after the scan, is left out.
+    ``revision`` names the Git revision *base_graph* was analysed at, or is ``None``
+    when the base side is empty and nothing is read from Git.  A module whose source
+    cannot be read or parsed, or no longer matches the hash its graph recorded, is left out.
     """
 
     current_nodes = current_graph["nodes"]
@@ -107,21 +104,39 @@ def module_diffs(
         else {}
     )
 
+    current_edges = _outgoing_edges(current_graph)
+    base_edges = _outgoing_edges(base_graph)
+
     diffs: dict[str, dict[str, object]] = {}
     for path in changed:
         current_node = current_nodes.get(path)
         base_node = base_nodes.get(path)
-        current_lines = _side_lines(path, current_node, current_sources)
-        base_lines = _side_lines(path, base_node, base_sources)
-        if current_lines is None or base_lines is None:
+        current_side = _side_lines(path, current_node, current_sources)
+        base_side = _side_lines(path, base_node, base_sources)
+        if current_side is None or base_side is None:
             continue
+        current_file, current_lines = current_side
+        base_file, base_lines = base_side
+        rows = diff_rows(base_file, current_file)
+        symbols = _symbol_diffs(current_node, base_node, current_lines, base_lines)
         diffs[path] = {
+            "rows": rows,
+            "lines": {
+                "added": sum(row[0] == "+" for row in rows),
+                "removed": sum(row[0] == "-" for row in rows),
+            },
+            "interface": (
+                current_node is None
+                or base_node is None
+                or any(entry["status"] != "modified" for entry in symbols.values())
+                or current_edges.get(path, set()) != base_edges.get(path, set())
+            ),
             "doc": (
                 doc_rows(str(base_node.get("doc") or ""), str(current_node.get("doc") or ""))
                 if current_node is not None and base_node is not None
                 else None
             ),
-            "symbols": _symbol_diffs(current_node, base_node, current_lines, base_lines),
+            "symbols": symbols,
         }
     return diffs
 
@@ -139,8 +154,11 @@ def symbol_source_rows(
     node = graph["nodes"].get(path)
     if node is None or symbol not in _symbols(node):
         return None
-    lines = _side_lines(path, node, read_sources(root, None, [path]))
-    if lines is None or symbol not in lines:
+    side = _side_lines(path, node, read_sources(root, None, [path]))
+    if side is None:
+        return None
+    _, lines = side
+    if symbol not in lines:
         return None
     return [[" ", number, number, text] for number, text in lines[symbol]]
 
@@ -149,19 +167,23 @@ def _symbols(node: dict[str, object] | None) -> dict[str, dict[str, object]]:
     return (node or {}).get("symbols", {})
 
 
+def _outgoing_edges(graph: dict[str, object]) -> dict[str, set[str]]:
+    outgoing: dict[str, set[str]] = {}
+    for key, edge in graph["edges"].items():
+        outgoing.setdefault(edge["source"], set()).add(key)
+    return outgoing
+
+
 def _side_lines(
     path: str, node: dict[str, object] | None, sources: dict[str, bytes]
-) -> dict[str, list[tuple[int, str]]] | None:
-    """Return one side's symbol lines, ``{}`` when the module is absent there, or
-    ``None`` when its source cannot be trusted."""
-
+) -> tuple[list[tuple[int, str]], dict[str, list[tuple[int, str]]]] | None:
     if node is None:
-        return {}
+        return [], {}
     content = sources.get(path)
     if content is None or hashlib.sha256(content).hexdigest() != node.get("hash"):
         return None
     try:
-        return symbol_lines(content, path)
+        return file_lines(content, path), symbol_lines(content, path)
     except (SyntaxError, UnicodeError, ValueError):
         return None
 

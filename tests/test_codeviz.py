@@ -564,6 +564,80 @@ class CodevizTests(unittest.TestCase):
             self.assertEqual(codeviz.Project(root, diff=True).payload()["baseCommit"], head[:8])
             self.assertNotIn("baseCommit", codeviz.Project(root).payload())
 
+    def _make_changed_order_flow(self, root: Path):
+        self._make_sample_project(root)
+        subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+        seq = {
+            "name": "order-flow",
+            "title": "Order flow",
+            "steps": [
+                {
+                    "source": "Client",
+                    "target": "Service",
+                    "label": "place",
+                    "path": "src/app/service.py",
+                    "symbol": "place_order",
+                },
+                {"source": "Service", "target": "Docs", "label": "read", "path": "README.md"},
+            ],
+        }
+        proc = run_cli(
+            "--project", str(root), "--refresh", "sequence", "--input", "-",
+            input_bytes=json.dumps(seq).encode("utf-8"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        service = root / "src" / "app" / "service.py"
+        service.write_text(
+            service.read_text(encoding="utf-8").replace("return item\n", "return item.strip()\n"),
+            encoding="utf-8",
+        )
+
+    def test_diff_payload_marks_view_items_and_module_views(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_changed_order_flow(root)
+
+            payload = codeviz.Project(root, diff=True).payload()
+
+            steps = payload["sequences"][0]["steps"]
+            self.assertEqual(steps[0]["change"], {"status": "modified", "scope": "symbol"})
+            self.assertNotIn("impacts", steps[0])
+            self.assertNotIn("change", steps[1])
+            self.assertNotIn("impacts", steps[1])
+            self.assertEqual(
+                payload["moduleViews"],
+                {"src/app/service.py": {"direct": ["sequence:order-flow"], "indirect": [], "referenced": []}},
+            )
+            json.dumps(payload)
+
+    def test_plain_payload_has_no_change_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_changed_order_flow(root)
+
+            payload = codeviz.Project(root).payload()
+
+            self.assertNotIn("moduleViews", payload)
+            for step in payload["sequences"][0]["steps"]:
+                self.assertNotIn("change", step)
+                self.assertNotIn("impacts", step)
+
+    def test_export_marks_the_payload_script(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+
+            out = codeviz.export_html(codeviz.Project(root).payload(), root / "report.html")
+
+            html = out.read_text(encoding="utf-8")
+            self.assertEqual(
+                html.count('<script id="codeviz-payload">\nwindow.__CODEVIZ_STATIC_PAYLOAD__ = '), 1
+            )
+
     def test_payload_names_a_plain_folder_by_its_folder_name(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve() / "plain-app"

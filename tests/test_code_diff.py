@@ -81,6 +81,18 @@ def commit_all(root):
     return git(root, "rev-parse", "HEAD")
 
 
+class FileLinesTests(unittest.TestCase):
+    def test_trailing_newline_adds_no_empty_line(self):
+        self.assertEqual(ae.file_lines(b"a\nb\n", "m.py"), [(1, "a"), (2, "b")])
+        self.assertEqual(ae.file_lines(b"a\r\nb", "m.py"), [(1, "a"), (2, "b")])
+
+    def test_empty_file_has_no_lines(self):
+        self.assertEqual(ae.file_lines(b"", "m.py"), [])
+
+    def test_lines_split_like_ast_numbering_not_on_form_feeds(self):
+        self.assertEqual(ae.file_lines(b"a\x0cb\rc\n", "m.py"), [(1, "a\x0cb"), (2, "c")])
+
+
 class DiffRowsTests(unittest.TestCase):
     def test_replace_emits_all_removals_before_all_additions(self):
         old = [(1, "keep"), (2, "a"), (3, "b"), (4, "tail")]
@@ -361,6 +373,69 @@ class ModuleDiffsTests(unittest.TestCase):
             empty = {"nodes": {}, "edges": {}, "errors": []}
 
             self.assertEqual(code_diff.module_diffs(root, None, graph, empty), {})
+
+    def _package_project(self, root):
+        init_repo(root)
+        package = root / "pkg"
+        package.mkdir()
+        files = {
+            "__init__.py": "",
+            "mod.py": "import os\n\n\nclass Foo:\n    def bar(self):\n        return 1\n",
+            "body.py": "def work():\n    return 1\n",
+            "api.py": "def first():\n    return 1\n",
+            "imp.py": "def use():\n    return 1\n",
+            "old.py": "TAX = 1\nRATE = 2\n",
+        }
+        for name, text in files.items():
+            (package / name).write_text(text, encoding="utf-8")
+        revision = commit_all(root)
+        (package / "mod.py").write_text(
+            "import os, sys\n\n\nclass Foo:\n    def bar(self):\n        return 2\n",
+            encoding="utf-8",
+        )
+        (package / "body.py").write_text("def work():\n    return 2\n", encoding="utf-8")
+        (package / "api.py").write_text(
+            "def first():\n    return 1\n\n\ndef second():\n    return 2\n", encoding="utf-8"
+        )
+        (package / "imp.py").write_text(
+            "from pkg import body\n\n\ndef use():\n    return 1\n", encoding="utf-8"
+        )
+        (package / "old.py").unlink()
+        (package / "new.py").write_text("TAX = 1\nRATE = 2\n", encoding="utf-8")
+        return code_diff.module_diffs(root, revision, ae.analyze(root), ae.analyze(root, revision))
+
+    def test_module_lines_count_each_file_line_once_with_top_level_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            diffs = self._package_project(Path(td).resolve())
+
+            entry = diffs["pkg/mod.py"]
+            self.assertEqual(entry["lines"], {"added": 2, "removed": 2})
+            self.assertIn(["-", 1, None, "import os"], entry["rows"])
+            self.assertIn(["+", None, 1, "import os, sys"], entry["rows"])
+            self.assertIn([" ", 4, 4, "class Foo:"], entry["rows"])
+            self.assertEqual(len(entry["rows"]), 8)
+
+    def test_interface_is_true_only_for_symbol_or_import_edge_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            diffs = self._package_project(Path(td).resolve())
+
+            self.assertFalse(diffs["pkg/body.py"]["interface"])
+            self.assertFalse(diffs["pkg/mod.py"]["interface"])
+            self.assertTrue(diffs["pkg/api.py"]["interface"])
+            self.assertTrue(diffs["pkg/imp.py"]["interface"])
+
+    def test_added_and_removed_modules_count_all_lines_and_are_interface_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            diffs = self._package_project(Path(td).resolve())
+
+            self.assertEqual(diffs["pkg/new.py"]["lines"], {"added": 2, "removed": 0})
+            self.assertEqual(diffs["pkg/old.py"]["lines"], {"added": 0, "removed": 2})
+            self.assertEqual(
+                diffs["pkg/old.py"]["rows"],
+                [["-", 1, None, "TAX = 1"], ["-", 2, None, "RATE = 2"]],
+            )
+            self.assertTrue(diffs["pkg/new.py"]["interface"])
+            self.assertTrue(diffs["pkg/old.py"]["interface"])
 
 
 SOURCE_MODULE = '''"""Shapes."""

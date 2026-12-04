@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from analysis_engine import analyze, working_signature
 from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows
+from view_impact import ChangeIndex, annotate_views
 
 _INTERPRETED_VIEW_FOLDERS = {
     "sequence": "sequences",
@@ -1002,6 +1003,13 @@ class Project:
             payload["moduleDiffs"] = module_diffs(
                 self.root, self.base_key, graph, self.baseline
             )
+            payload["moduleViews"] = annotate_views(
+                ChangeIndex(graph, self.baseline),
+                {
+                    mode: payload[folder]
+                    for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
+                },
+            )
             if self.base_key:
                 payload["baseCommit"] = self.base_key[:8]
 
@@ -1042,7 +1050,7 @@ def export_html(payload, out_path):
     )
     html = html.replace(
         '<script src="./vendor/elk.bundled.js"></script>',
-        f"<script>\nwindow.__CODEVIZ_STATIC_PAYLOAD__ = {_safe_inline_json(payload)};\n</script>\n<script>\n{_safe_inline_script(elk_js)}\n</script>",
+        f'<script id="codeviz-payload">\nwindow.__CODEVIZ_STATIC_PAYLOAD__ = {_safe_inline_json(payload)};\n</script>\n<script>\n{_safe_inline_script(elk_js)}\n</script>',
     )
     html = html.replace(
         '<script src="./viewer.js"></script>',

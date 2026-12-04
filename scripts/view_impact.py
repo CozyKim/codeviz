@@ -1,0 +1,179 @@
+"""Which interpreted-view items the change between two analysed graphs reaches."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+
+from code_diff import symbol_changes
+
+Change = dict[str, str]
+Impact = dict[str, object]
+
+_VIEW_LINKS = ("direct", "indirect", "referenced")
+
+
+class ChangeIndex:
+    """Module and symbol changes from *base_graph* to *current_graph*, looked up by evidence."""
+
+    def __init__(self, current_graph: dict[str, object], base_graph: dict[str, object]):
+        self._current: dict[str, dict] = current_graph["nodes"]
+        self._base: dict[str, dict] = base_graph["nodes"]
+        self._status: dict[str, str] = {}
+        for path in self._current.keys() | self._base.keys():
+            if path not in self._base:
+                self._status[path] = "added"
+            elif path not in self._current:
+                self._status[path] = "removed"
+            elif self._current[path].get("hash") != self._base[path].get("hash"):
+                self._status[path] = "modified"
+        self.changed_modules: list[str] = sorted(self._status)
+        self._outgoing: dict[str, list[dict]] = {}
+        for import_edge in current_graph["edges"].values():
+            if not import_edge["typeOnly"]:
+                self._outgoing.setdefault(import_edge["source"], []).append(import_edge)
+        self._symbol_changes: dict[str, dict[str, str]] = {}
+
+    def evidence_change(self, path: str, symbol: str) -> Change | None:
+        """Return ``{"status", "scope"}`` for evidence the change touches, else ``None``.
+
+        A path outside both graphs, such as a non-Python file, never changes.
+        """
+
+        if symbol:
+            status = self._changed_symbols(path).get(symbol)
+            return {"status": status, "scope": "symbol"} if status else None
+        status = self._status.get(path)
+        return {"status": status, "scope": "module"} if status else None
+
+    def evidence_impacts(self, path: str) -> list[Impact]:
+        """Return one ``{"via", "through", "names", "scope"}`` per changed module that the
+        non-``typeOnly`` imports of *path* reach, sorted by ``via``.
+
+        Imported names follow ``__init__.py`` re-exports; an unmatched name ends its chain.
+        """
+
+        found: dict[str, Impact] = {}
+        for import_edge in self._outgoing.get(path, ()):
+            self._reach(import_edge["target"], set(import_edge["imports"]), [], path, found)
+        return [found[via] for via in sorted(found)]
+
+    def _reach(
+        self, target: str, names: set[str], through: list[str], origin: str, found: dict[str, Impact]
+    ) -> None:
+        edges = self._outgoing.get(target, ())
+        if target in self._status:
+            changed = {qualname.split(".")[0] for qualname in self._changed_symbols(target)}
+            top_symbols = {name for name in self._current[target]["symbols"] if "." not in name}
+            reexported = {name for name in names if any(_carries(e, name) for e in edges)}
+            if not names:
+                _merge(found, target, through, set(), "module")
+            if "*" in names:
+                _merge(found, target, through, changed, "symbol" if changed else "module")
+            if names & changed:
+                _merge(found, target, through, names & changed, "symbol")
+            if names - {"*"} - changed - top_symbols - reexported:
+                _merge(found, target, through, set(), "module")
+        if PurePosixPath(target).name != "__init__.py" or target in through:
+            return
+        if not names and not through and self._imports_below(origin, target):
+            return
+        for import_edge in edges:
+            passed = _passed_names(names, import_edge)
+            if passed is not None:
+                self._reach(import_edge["target"], passed, [*through, target], origin, found)
+
+    def _imports_below(self, origin: str, init_path: str) -> bool:
+        folder = PurePosixPath(init_path).parent
+        prefix = "" if folder == PurePosixPath(".") else f"{folder}/"
+        return any(
+            e["target"] != init_path and e["target"].startswith(prefix)
+            for e in self._outgoing.get(origin, ())
+        )
+
+    def _changed_symbols(self, path: str) -> dict[str, str]:
+        if path not in self._status:
+            return {}
+        if path not in self._symbol_changes:
+            self._symbol_changes[path] = symbol_changes(self._current.get(path), self._base.get(path))
+        return self._symbol_changes[path]
+
+
+def annotate_views(
+    index: ChangeIndex, views_by_mode: dict[str, list[dict]]
+) -> dict[str, dict[str, list[str]]]:
+    """Add ``change`` or ``impacts`` to each view item the change reaches, and return the
+    views linked to each changed module.
+
+    An item never gets both keys, and an unreached item gets neither.  Every changed module
+    maps each ``"<mode>:<name>"`` view into at most one of direct, indirect, referenced.
+    """
+
+    ranks: dict[str, dict[str, int]] = {path: {} for path in index.changed_modules}
+
+    def link(module_path: str, view_key: str, kind: str) -> None:
+        views = ranks.get(module_path)
+        rank = _VIEW_LINKS.index(kind)
+        if views is not None and rank < views.get(view_key, len(_VIEW_LINKS)):
+            views[view_key] = rank
+
+    for mode, views in views_by_mode.items():
+        fields = ("steps",) if mode == "sequence" else ("nodes", "relationships")
+        for view in views:
+            view_key = f"{mode}:{view['name']}"
+            for field in fields:
+                for item in view[field]:
+                    path = item.get("path", "")
+                    change = index.evidence_change(path, item.get("symbol", ""))
+                    if change:
+                        item["change"] = change
+                        link(path, view_key, "direct")
+                        continue
+                    impacts = index.evidence_impacts(path)
+                    if impacts:
+                        item["impacts"] = impacts
+                    for found in impacts:
+                        link(found["via"], view_key, "indirect")
+                    link(path, view_key, "referenced")
+
+    return {
+        path: {
+            name: sorted(key for key, rank in views.items() if rank == position)
+            for position, name in enumerate(_VIEW_LINKS)
+        }
+        for path, views in ranks.items()
+    }
+
+
+def _merge(found: dict[str, Impact], via: str, through: list[str], names: set[str], scope: str) -> None:
+    impact = found.get(via)
+    if impact is None:
+        found[via] = {"via": via, "through": list(through), "names": sorted(names), "scope": scope}
+        return
+    impact["names"] = sorted(set(impact["names"]) | names)
+    if scope == "module":
+        impact["scope"] = "module"
+    if len(through) < len(impact["through"]):
+        impact["through"] = list(through)
+
+
+def _carries(import_edge: dict, name: str) -> bool:
+    imports = import_edge["imports"]
+    if "*" in imports or name in imports:
+        return True
+    return not imports and name == _module_name(import_edge["target"])
+
+
+def _passed_names(names: set[str], import_edge: dict) -> set[str] | None:
+    if not names:
+        return set()
+    if "*" in names:
+        return set(import_edge["imports"])
+    carried = {name for name in names if _carries(import_edge, name)}
+    if not carried:
+        return None
+    return carried if import_edge["imports"] else set()
+
+
+def _module_name(path: str) -> str:
+    posix = PurePosixPath(path)
+    return posix.parent.name if posix.name == "__init__.py" else posix.stem
