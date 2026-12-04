@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from code_diff import symbol_changes
+from code_diff import symbol_changes, unparsed
 
 Change = dict[str, str]
 Impact = dict[str, object]
@@ -36,10 +36,11 @@ class ChangeIndex:
     def evidence_change(self, path: str, symbol: str) -> Change | None:
         """Return ``{"status", "scope"}`` for evidence the change touches, else ``None``.
 
-        A path outside both graphs, such as a non-Python file, never changes.
+        A path outside both graphs, such as a non-Python file, never changes.  A symbol
+        in a module that did not parse on either side takes the module status and scope.
         """
 
-        if symbol:
+        if symbol and not unparsed(self._current.get(path), self._base.get(path)):
             status = self._changed_symbols(path).get(symbol)
             return {"status": status, "scope": "symbol"} if status else None
         status = self._status.get(path)
@@ -50,6 +51,7 @@ class ChangeIndex:
         non-``typeOnly`` imports of *path* reach, sorted by ``via``.
 
         Imported names follow ``__init__.py`` re-exports; an unmatched name ends its chain.
+        A changed module that did not parse on either side is reached at module scope.
         """
 
         found: dict[str, Impact] = {}
@@ -61,7 +63,9 @@ class ChangeIndex:
         self, target: str, names: set[str], through: list[str], origin: str, found: dict[str, Impact]
     ) -> None:
         edges = self._outgoing.get(target, ())
-        if target in self._status:
+        if target in self._status and unparsed(self._current.get(target), self._base.get(target)):
+            _merge(found, target, through, set(), "module")
+        elif target in self._status:
             changed = {qualname.split(".")[0] for qualname in self._changed_symbols(target)}
             top_symbols = {name for name in self._current[target]["symbols"] if "." not in name}
             reexported = {name for name in names if any(_carries(e, name) for e in edges)}

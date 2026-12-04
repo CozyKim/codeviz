@@ -892,8 +892,9 @@
     return "same";
   }
 
-  function edgeStatusFor(current, base, compare) {
+  function edgeStatusFor(current, base, compare, sourceUnparsed) {
     if (!compare) return "same";
+    if (sourceUnparsed) return "unknown";
     if (!current && base) return "removed";
     if (current && !base) return "added";
     if (
@@ -912,7 +913,7 @@
   }
 
   function statusLabel(status) {
-    return { added: "Added", modified: "Modified", removed: "Removed", same: "Unchanged" }[status] || status;
+    return { added: "Added", modified: "Modified", removed: "Removed", same: "Unchanged", unknown: "Unknown" }[status] || status;
   }
 
   function countSymbolChanges(moduleDiff) {
@@ -967,10 +968,13 @@
         base,
         status: nodeStatusFor(current, base, compare),
         isTest: Boolean(active?.isTest),
+        parseError: asText(active?.parseError),
+        symbolsUnknown: Boolean(current?.parseError || base?.parseError),
         diff,
         symbolCounts: countSymbolChanges(diff),
       };
     });
+    const unparsedPaths = new Set(nodes.filter((n) => n.symbolsUnknown).map((n) => n.path));
 
     const edgeKeys = new Set([...Object.keys(cEdges), ...Object.keys(bEdges)]);
     const outgoingByPath = new Map();
@@ -979,12 +983,13 @@
       const current = cEdges[key] || null;
       const base = bEdges[key] || null;
       const ref = current || base || {};
+      const source = asText(ref.source, "?");
       const edge = {
         key,
         current,
         base,
-        status: edgeStatusFor(current, base, compare),
-        source: asText(ref.source, "?"),
+        status: edgeStatusFor(current, base, compare, unparsedPaths.has(source)),
+        source,
         target: asText(ref.target, "?"),
         line: ref.line || null,
         typeOnly: Boolean(ref.typeOnly),
@@ -1870,6 +1875,7 @@
       modified: "#f5c86b",
       removed: "#ff8f82",
       stale: "#f5c86b",
+      unknown: "#8a99aa",
       cycle: "#ff8f82",
       active: "#63d8d3",
       incoming: "#aa9cff",
@@ -2240,8 +2246,12 @@
           g.appendChild(svgElement("circle", { class: "g-status-dot", cx: "13", cy: "18", r: "4" }));
           svgText(g, 23, 22, truncate(item.label, 21), "g-node-title");
           const changeText = (item.status === "modified" && symbolChangeSummary(n.symbolCounts)) || statusLabel(item.status);
-          svgText(g, 13, 41, `${symCount} symbols${state.model.compare ? ` · ${changeText}` : ""}`, "g-node-meta");
+          svgText(g, 13, 41, `${n.parseError ? "—" : symCount} symbols${state.model.compare ? ` · ${changeText}` : ""}`, "g-node-meta");
           svgText(g, 13, 56, truncate(asText(active.doc, "No docstring"), 27), "g-node-doc");
+          if (n.parseError) {
+            g.appendChild(svgElement("rect", { class: "g-parse-badge", x: item.width - 78, y: 31, width: "68", height: "15", rx: "7.5" }));
+            svgText(g, item.width - 44, 41.5, "Parse error", "g-parse-badge-text", { "text-anchor": "middle" });
+          }
         }
         if (gs.focusOnly && gs.focusAnchor?.type === "node" && gs.focusAnchor.key === item.id) {
           const badgeX = item.kind === "package" ? item.width - 68 : item.width - 42;
@@ -2860,7 +2870,7 @@
     const statusOf = (name) => (diff ? asRecord(changes[name]).status || "same" : "same");
     const hq = highlightQuery.trim().toLocaleLowerCase();
     const isMatch = (name) => Boolean(hq && name.toLocaleLowerCase().includes(hq));
-    const names = Object.keys(syms).sort((a, b) => {
+    const names = (node.parseError ? [] : Object.keys(syms)).sort((a, b) => {
       const am = isMatch(a) ? 0 : 1;
       const bm = isMatch(b) ? 0 : 1;
       if (am !== bm) return am - bm;
@@ -2876,16 +2886,18 @@
       return a.localeCompare(b, "en");
     });
     wrap.appendChild(element("span", "detail-label", names.length ? `${title} (${names.length})` : title));
-    if (diff) {
+    if (diff && !node.parseError) {
       const counts = countSymbolChanges({ symbols: changes });
       const total = counts.added + counts.modified + counts.removed;
       wrap.appendChild(
         element(
           "span",
-          `change-pill ${packageCardStatus(counts)}`,
-          total
-            ? `+${counts.added} added · ~${counts.modified} modified · −${counts.removed} removed`
-            : "No symbol changes"
+          `change-pill ${node.symbolsUnknown ? "unknown" : packageCardStatus(counts)}`,
+          node.symbolsUnknown
+            ? "Symbol changes unknown: the base does not parse"
+            : total
+              ? `+${counts.added} added · ~${counts.modified} modified · −${counts.removed} removed`
+              : "No symbol changes"
         )
       );
     }
@@ -2893,7 +2905,7 @@
     const drawRows = (limit) => {
       list.replaceChildren();
       if (!names.length) {
-        list.appendChild(element("div", "doc-block empty", "No symbols"));
+        list.appendChild(element("div", "doc-block empty", node.parseError ? "Symbols unknown: the file does not parse" : "No symbols"));
         return;
       }
       for (const name of names.slice(0, limit)) {
@@ -3066,6 +3078,10 @@
         box.appendChild(element("h3", "inspector-title", node.path));
         if (state.model.compare) {
           box.appendChild(element("span", `change-pill ${node.status}`, statusLabel(node.status)));
+        }
+        if (node.parseError) {
+          box.appendChild(element("span", "parse-badge", "Parse error"));
+          box.appendChild(element("div", "parse-error-text", node.parseError));
         }
         const actions = element("div", "inspector-actions");
         const isCurrentAnchor =
@@ -4330,7 +4346,9 @@
       box.appendChild(element("div", "doc-block", rec.attributes.join("\n")));
     }
     if (rec.stale) {
-      const reason = rec.staleReason === "missing" ? "Evidence removed (missing)" : "Evidence changed (stale)";
+      const reason =
+        { missing: "Evidence removed (missing)", unparsed: "Evidence unknown (file does not parse)" }[rec.staleReason] ||
+        "Evidence changed (stale)";
       box.appendChild(element("span", "stale-badge", reason));
     }
     appendChangeBlock(box, rec);
@@ -5566,10 +5584,12 @@
     const path = element("button", "changes-path", entry.name);
     path.type = "button";
     path.title = `Review ${entry.path} in the dependency graph`;
-    const nature =
-      entry.interface === null
+    const nature = entry.node.parseError
+      ? element("span", "changes-nature is-parse-error", "Parse error")
+      : entry.interface === null
         ? element("span", "changes-nature")
         : element("span", `changes-nature ${entry.interface ? "is-interface" : "is-internal"}`, entry.interface ? "Interface" : "Internal");
+    if (entry.node.parseError) nature.title = entry.node.parseError;
     const views = element("span", "changes-links");
     for (const title of entry.views.direct) views.appendChild(element("span", "changes-link is-direct", title));
     for (const title of entry.views.indirect) views.appendChild(element("span", "changes-link is-indirect", `Indirect: ${title}`));
@@ -5585,8 +5605,12 @@
       else cs.expanded.add(entry.path);
       renderChangesModules(state.model.changes);
     });
-    const symbolCount = element("span", "changes-count", `+${counts.added} ~${counts.modified} −${counts.removed}`);
-    symbolCount.title = "Symbols added, modified, removed";
+    const symbolCount = element(
+      "span",
+      "changes-count",
+      entry.node.symbolsUnknown ? "—" : `+${counts.added} ~${counts.modified} −${counts.removed}`
+    );
+    symbolCount.title = entry.node.symbolsUnknown ? "Symbols unknown: a side does not parse" : "Symbols added, modified, removed";
     const lineCount = element("span", "changes-count", entry.lines ? `+${entry.lines.added} −${entry.lines.removed}` : "—");
     lineCount.title = "Lines added, removed";
     const diff = element("button", "chip-btn changes-diff", "Diff");

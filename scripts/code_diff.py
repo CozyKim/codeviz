@@ -54,6 +54,16 @@ def doc_rows(old_doc: str, new_doc: str) -> list[Row] | None:
     return diff_rows(_doc_lines(old_doc), _doc_lines(new_doc))
 
 
+def unparsed(*nodes: dict[str, object] | None) -> bool:
+    """Return whether any of *nodes* is a module whose source did not parse.
+
+    The symbols and imports of such a module are unknown: its empty ``symbols`` never
+    mean that its symbols were removed, and it has no outgoing edges to compare.
+    """
+
+    return any(node is not None and "parseError" in node for node in nodes)
+
+
 def symbol_changes(
     current_node: dict[str, object] | None, base_node: dict[str, object] | None
 ) -> dict[str, str]:
@@ -61,9 +71,12 @@ def symbol_changes(
 
     A symbol is modified when its hash differs, so a symbol that only moved is
     unchanged and absent from the result.  Either node may be ``None`` for a module
-    that exists on one side only.  Names are in sorted order.
+    that exists on one side only.  Names are in sorted order.  The result is empty
+    when either side did not parse.
     """
 
+    if unparsed(current_node, base_node):
+        return {}
     current = _symbols(current_node)
     base = _symbols(base_node)
     changes: dict[str, str] = {}
@@ -85,9 +98,9 @@ def module_diffs(
 ) -> dict[str, dict[str, object]]:
     """Return line diffs for every module whose content differs between the graphs.
 
-    ``revision`` names the Git revision *base_graph* was analysed at, or is ``None``
-    when the base side is empty and nothing is read from Git.  A module whose source
-    cannot be read or parsed, or no longer matches the hash its graph recorded, is left out.
+    ``revision`` names the Git revision of *base_graph*, or is ``None`` for an empty base.
+    Modules that cannot be read or decoded, or no longer match their graph hash, are left
+    out.  A side that did not parse leaves ``symbols`` empty, ``doc`` and ``interface`` None.
     """
 
     current_nodes = current_graph["nodes"]
@@ -119,6 +132,7 @@ def module_diffs(
         base_file, base_lines = base_side
         rows = diff_rows(base_file, current_file)
         symbols = _symbol_diffs(current_node, base_node, current_lines, base_lines)
+        unknown = unparsed(current_node, base_node)
         diffs[path] = {
             "rows": rows,
             "lines": {
@@ -126,14 +140,18 @@ def module_diffs(
                 "removed": sum(row[0] == "-" for row in rows),
             },
             "interface": (
-                current_node is None
-                or base_node is None
-                or any(entry["status"] != "modified" for entry in symbols.values())
-                or current_edges.get(path, set()) != base_edges.get(path, set())
+                None
+                if unknown
+                else (
+                    current_node is None
+                    or base_node is None
+                    or any(entry["status"] != "modified" for entry in symbols.values())
+                    or current_edges.get(path, set()) != base_edges.get(path, set())
+                )
             ),
             "doc": (
                 doc_rows(str(base_node.get("doc") or ""), str(current_node.get("doc") or ""))
-                if current_node is not None and base_node is not None
+                if current_node is not None and base_node is not None and not unknown
                 else None
             ),
             "symbols": symbols,
@@ -183,7 +201,7 @@ def _side_lines(
     if content is None or hashlib.sha256(content).hexdigest() != node.get("hash"):
         return None
     try:
-        return file_lines(content, path), symbol_lines(content, path)
+        return file_lines(content, path), {} if unparsed(node) else symbol_lines(content, path)
     except (SyntaxError, UnicodeError, ValueError):
         return None
 

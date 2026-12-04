@@ -626,6 +626,150 @@ class CodevizTests(unittest.TestCase):
                 self.assertNotIn("change", step)
                 self.assertNotIn("impacts", step)
 
+    def _make_broken_models_project(self, root: Path):
+        files = {
+            "src/shop/__init__.py": "",
+            "src/shop/orders/__init__.py": "",
+            "src/shop/orders/money.py": "def round_cents(value):\n    return value\n",
+            "src/shop/orders/models.py": (
+                "from shop.orders.money import round_cents\n"
+                "TAX_RATE = 0.1\n\n\n"
+                'class Order:\n    """A placed order."""\n'
+            ),
+            "src/shop/api/routes.py": (
+                "from shop.orders.models import TAX_RATE\n\n\n"
+                "def create_order(item):\n    return item * (1 + TAX_RATE)\n"
+            ),
+        }
+        for relpath, text in files.items():
+            path = root / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+        views = {
+            "domain": {
+                "name": "orders",
+                "title": "Orders",
+                "nodes": [
+                    {
+                        "id": "order",
+                        "kind": "entity",
+                        "label": "Order",
+                        "description": "A placed order.",
+                        "path": "src/shop/orders/models.py",
+                        "symbol": "Order",
+                    }
+                ],
+                "relationships": [],
+            },
+            "sequence": {
+                "name": "place-order",
+                "title": "Place order",
+                "steps": [
+                    {
+                        "source": "Client",
+                        "target": "API",
+                        "label": "POST /orders",
+                        "path": "src/shop/api/routes.py",
+                        "symbol": "create_order",
+                    }
+                ],
+            },
+        }
+        for view_type, view in views.items():
+            proc = run_cli(
+                "--project", str(root), "--refresh", view_type, "--input", "-",
+                input_bytes=json.dumps(view).encode("utf-8"),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        models = root / "src" / "shop" / "orders" / "models.py"
+        models.write_text(
+            models.read_text(encoding="utf-8").replace("0.1", "0.2") + "\ndef broken(:\n",
+            encoding="utf-8",
+        )
+        return "src/shop/orders/models.py"
+
+    def test_module_that_stops_parsing_stays_a_modified_module_with_unknown_symbols(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            models = self._make_broken_models_project(root)
+            routes = "src/shop/api/routes.py"
+
+            payload = codeviz.Project(root, diff=True).payload()
+
+            parse_error = payload["current"]["nodes"][models]["parseError"]
+            self.assertTrue(parse_error.startswith(f"{models}:8: "))
+            self.assertIn(f"{routes}|{models}", payload["current"]["edges"])
+            entry = payload["moduleDiffs"][models]
+            self.assertEqual(entry["lines"], {"added": 3, "removed": 1})
+            self.assertEqual(entry["symbols"], {})
+            self.assertIsNone(entry["interface"])
+            order = payload["domains"][0]["nodes"][0]
+            self.assertEqual(order["change"], {"status": "modified", "scope": "module"})
+            self.assertEqual((order["stale"], order["staleReason"]), (True, "unparsed"))
+            self.assertEqual(order["doc"], "A placed order.")
+            self.assertNotIn("docRows", order)
+            self.assertEqual(
+                payload["sequences"][0]["steps"][0]["impacts"],
+                [{"via": models, "through": [], "names": [], "scope": "module"}],
+            )
+
+            proc = run_cli("changes", "--project", str(root))
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            changes = json.loads(proc.stdout.decode("utf-8"))
+            code = changes["codeChanges"]
+            self.assertEqual(code["removedModules"], [])
+            self.assertEqual(
+                code["modifiedModules"],
+                [
+                    {
+                        "path": models,
+                        "isTest": False,
+                        "doc": "",
+                        "addedSymbols": [],
+                        "removedSymbols": [],
+                        "modifiedSymbols": [],
+                        "parseError": parse_error,
+                    }
+                ],
+            )
+            self.assertEqual((code["addedEdgeCount"], code["removedEdgeCount"]), (0, 0))
+            self.assertEqual(
+                [item["staleReason"] for view in changes["staleViews"] for item in view["staleItems"]],
+                ["unparsed"],
+            )
+
+            proc = run_cli("inspect", "--project", str(root), "--path", "src/shop/orders")
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            files = {item["path"]: item for item in json.loads(proc.stdout.decode("utf-8"))["files"]}
+            self.assertEqual(files[models]["parseError"], parse_error)
+            self.assertNotIn("parseError", files["src/shop/orders/money.py"])
+
+    def test_refresh_rejects_evidence_in_a_module_that_does_not_parse(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            models = self._make_broken_models_project(root)
+            view = {
+                "name": "broken",
+                "title": "Broken",
+                "nodes": [
+                    {"id": "order", "kind": "entity", "label": "Order", "description": "An order.", "path": models}
+                ],
+                "relationships": [],
+            }
+
+            proc = run_cli(
+                "--project", str(root), "--refresh", "domain", "--input", "-",
+                input_bytes=json.dumps(view).encode("utf-8"),
+            )
+
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("does not parse", proc.stderr.decode())
+
     def test_export_marks_the_payload_script(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()

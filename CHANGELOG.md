@@ -18,6 +18,7 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 
 ### Fixed
 
+- A Python file with a syntax error stays in the graph as a changed module with a **Parse error** badge and its error text. Before, the analyzer left it out, so `--diff` showed it as removed, marked its unchanged symbols as removed, dropped the import edges into it, and listed it under `removedModules` in `codeviz changes`. Its line diff is now correct, its symbols and outgoing imports show as unknown, view items that cite it compare at module scope, and its evidence becomes `stale` with the new `staleReason` `unparsed`. Graph nodes, `codeviz changes`, and `codeviz inspect` carry the error as `parseError`.
 - A link to a selected relationship in an interpreted view restores the selection. The viewer wrote such a link as `isel=relationship:<id>`, which it could not read back, and now writes `isel=edge:<id>`.
 
 ## [0.2.0] - 2026-12-02

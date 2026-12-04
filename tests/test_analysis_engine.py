@@ -1,3 +1,4 @@
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -338,6 +339,52 @@ def Helper():
     def test_symbol_lines_rejects_unparsable_source(self):
         with self.assertRaises(SyntaxError):
             ae.symbol_lines(b"def broken(:\n", "bad.py")
+
+    def test_unparsable_module_keeps_a_node_without_imports_and_its_importers_edges(self):
+        broken = b"from pkg import helpers\n\n\nclass Order:\n    pass\n\ndef broken(:\n"
+        undecodable = b"NAME = '\xff'\n"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            package = root / "pkg"
+            package.mkdir()
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "helpers.py").write_text("def assist():\n    return 1\n", encoding="utf-8")
+            (package / "models.py").write_bytes(broken)
+            (package / "raw.py").write_bytes(undecodable)
+            (package / "routes.py").write_text(
+                "from pkg.models import Order\nfrom pkg import raw\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            for revision in (None, "HEAD"):
+                with self.subTest(revision=revision):
+                    graph = ae.analyze(root, revision)
+
+                    node = graph["nodes"]["pkg/models.py"]
+                    self.assertEqual(
+                        {key: node[key] for key in ("doc", "hash", "sizeBytes", "isTest", "symbols")},
+                        {
+                            "doc": "",
+                            "hash": hashlib.sha256(broken).hexdigest(),
+                            "sizeBytes": len(broken),
+                            "isTest": False,
+                            "symbols": {},
+                        },
+                    )
+                    self.assertTrue(node["parseError"].startswith("pkg/models.py:7: "))
+                    self.assertIn(node["parseError"], graph["errors"])
+                    self.assertIn(graph["nodes"]["pkg/raw.py"]["parseError"], graph["errors"])
+                    self.assertNotIn("parseError", graph["nodes"]["pkg/routes.py"])
+                    self.assertEqual(graph["edges"]["pkg/routes.py|pkg/models.py"]["imports"], ["Order"])
+                    self.assertIn("pkg/routes.py|pkg/raw.py", graph["edges"])
+                    self.assertEqual(
+                        [key for key in graph["edges"] if key.startswith(("pkg/models.py|", "pkg/raw.py|"))],
+                        [],
+                    )
 
     def test_read_sources_reads_working_tree_and_git_blobs_below_repo_root(self):
         with tempfile.TemporaryDirectory() as td:

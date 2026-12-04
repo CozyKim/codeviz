@@ -15,6 +15,9 @@ def module(file_hash, symbols=None):
     }
 
 
+def unparsed(file_hash):
+    return {"hash": file_hash, "symbols": {}, "parseError": "m.py:9: invalid syntax"}
+
 def edge(source, target, names=(), type_only=False):
     return {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
 
@@ -64,6 +67,19 @@ class EvidenceChangeTests(unittest.TestCase):
         index = change_index({"old.py": module("1", {"f": "x"})}, {})
         self.assertEqual(index.evidence_change("old.py", "f"), {"status": "removed", "scope": "symbol"})
 
+    def test_symbol_evidence_in_a_module_that_did_not_parse_takes_the_module_status(self):
+        parsed = module("1", {"Order": "x"})
+        broken_now = change_index({"m.py": parsed}, {"m.py": unparsed("2")})
+        broken_before = change_index({"m.py": unparsed("2")}, {"m.py": parsed})
+        removed = change_index({"m.py": unparsed("2")}, {})
+        unchanged = change_index({"m.py": unparsed("2")}, {"m.py": unparsed("2")})
+
+        modified = {"status": "modified", "scope": "module"}
+        self.assertEqual(broken_now.evidence_change("m.py", "Order"), modified)
+        self.assertEqual(broken_before.evidence_change("m.py", "Order"), modified)
+        self.assertEqual(removed.evidence_change("m.py", "Order"), {"status": "removed", "scope": "module"})
+        self.assertIsNone(unchanged.evidence_change("m.py", "Order"))
+
     def test_method_change_marks_its_class_modified(self):
         with tempfile.TemporaryDirectory() as base_dir, tempfile.TemporaryDirectory() as current_dir:
             source = "class Foo:\n    def bar(self):\n        return {}\n\n\ndef other():\n    return 0\n"
@@ -102,6 +118,14 @@ class EvidenceImpactsTests(unittest.TestCase):
             [edge("m.py", "d.py", ["foo"])],
         )
         self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_import_from_a_changed_module_that_did_not_parse_is_module_scope_without_names(self):
+        index = change_index(
+            {"m.py": module("m"), "d.py": module("1", {"Order": "x"})},
+            {"m.py": module("m"), "d.py": unparsed("2")},
+            [edge("m.py", "d.py", ["Order"])],
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", scope="module")])
 
     def test_type_only_edge_is_ignored(self):
         index = change_index(

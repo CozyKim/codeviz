@@ -62,13 +62,15 @@ class _ParsedSource:
     source_hash: str
     symbols: tuple[tuple[str, str, str, str, int], ...]
     imports: tuple[tuple[int, int, str | None, tuple[str, ...], bool], ...]
+    parse_error: str = ""
 
 
 def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
     """Return a static import graph rooted at *root*.
 
     ``revision`` accepts a Git revision such as ``HEAD`` or a commit SHA.  Imports
-    which are dynamic, external, or map to more than one local file are omitted.
+    which are dynamic, external, or map to more than one local file are omitted.  A
+    file that does not parse keeps a node with ``parseError`` but no symbols or edges out.
     """
 
     root = root.expanduser()
@@ -96,28 +98,21 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
             except OSError as error:
                 errors.append(f"{relpath}: cannot read source: {error}")
                 continue
-            try:
-                item = _parse_source(content, relpath)
-            except (SyntaxError, UnicodeError, ValueError) as error:
-                errors.append(_format_parse_error(relpath, error))
-                continue
+            item = _parse_or_unparsed(content, relpath, errors)
             size = len(content)
             parsed[relpath] = item
             sizes_by_path[relpath] = size
-            _FILE_STAT_CACHE[stat_key] = (size, item)
-            if len(_FILE_STAT_CACHE) > _FILE_STAT_CACHE_SIZE:
-                _FILE_STAT_CACHE.popitem(last=False)
+            if not item.parse_error:
+                _FILE_STAT_CACHE[stat_key] = (size, item)
+                if len(_FILE_STAT_CACHE) > _FILE_STAT_CACHE_SIZE:
+                    _FILE_STAT_CACHE.popitem(last=False)
     else:
         sources = list(_revision_source_files(root, revision, errors))
         for source_file in sources:
-            try:
-                parsed[source_file.relpath] = _parse_source(
-                    source_file.content,
-                    source_file.relpath,
-                )
-                sizes_by_path[source_file.relpath] = len(source_file.content)
-            except (SyntaxError, UnicodeError, ValueError) as error:
-                errors.append(_format_parse_error(source_file.relpath, error))
+            parsed[source_file.relpath] = _parse_or_unparsed(
+                source_file.content, source_file.relpath, errors
+            )
+            sizes_by_path[source_file.relpath] = len(source_file.content)
 
     source_roots, paths_by_root, paths_by_name = _module_index(parsed)
     nodes: dict[str, dict[str, object]] = {}
@@ -133,6 +128,8 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
                 for name, kind, doc, source_hash, line in item.symbols
             },
         }
+        if item.parse_error:
+            nodes[relpath]["parseError"] = item.parse_error
 
     first_lines: dict[tuple[str, str], int] = {}
     edge_type_only: dict[tuple[str, str], bool] = {}
@@ -601,6 +598,15 @@ def _git_blobs(
             if relpath not in blobs:
                 errors.setdefault(relpath, message)
     return blobs, errors
+
+
+def _parse_or_unparsed(content: bytes, relpath: str, errors: list[str]) -> _ParsedSource:
+    try:
+        return _parse_source(content, relpath)
+    except (SyntaxError, UnicodeError, ValueError) as error:
+        message = _format_parse_error(relpath, error)
+        errors.append(message)
+        return _ParsedSource("", hashlib.sha256(content).hexdigest(), (), (), message)
 
 
 def _parse_source(content: bytes, relpath: str) -> _ParsedSource:

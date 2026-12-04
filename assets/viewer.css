@@ -230,14 +230,17 @@ h3, p { margin: 0; }
 .action-btn:hover { background: rgba(99, 216, 211, .24); }
 .action-btn[disabled] { opacity: .4; cursor: not-allowed; }
 
-.change-pill, .stale-badge {
+.change-pill, .stale-badge, .parse-badge {
   display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding: 3px 8px;
   border-radius: 99px; font-size: 10px; border: 1px solid var(--line);
 }
 .change-pill.added { border-color: rgba(99, 216, 211, .45); background: var(--cyan-soft); color: var(--cyan); }
 .change-pill.modified, .stale-badge { border-color: rgba(245, 200, 107, .45); background: var(--yellow-soft); color: var(--yellow); }
-.change-pill.removed { border-color: rgba(255, 143, 130, .45); background: var(--coral-soft); color: var(--coral); }
+.change-pill.removed, .parse-badge { border-color: rgba(255, 143, 130, .45); background: var(--coral-soft); color: var(--coral); }
 .change-pill.same { color: var(--muted); }
+.change-pill.unknown { border-style: dashed; color: var(--muted); }
+.change-pill + .parse-badge { margin-left: 6px; }
+.parse-error-text { margin-top: 8px; color: var(--coral); font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
 .change-pill.indirect { border-style: dashed; border-color: var(--muted); color: #c0ccd8; }
 .impact-list { display: grid; gap: 8px; margin-top: 8px; }
 .impact-row { padding: 8px 10px; border: 1px dashed var(--line); border-radius: 7px; }
@@ -454,6 +457,8 @@ button.import-tag.import-more { border-style: dashed; background: transparent; c
 .g-node.is-focus-anchor .file-card-rect { fill: #1f2d38; stroke: var(--yellow); stroke-width: 2.6; }
 .g-anchor-badge { fill: rgba(245, 200, 107, .22); stroke: rgba(245, 200, 107, .75); stroke-width: 1; }
 .g-anchor-badge-text { fill: var(--yellow); font: 700 9px/1 var(--mono); pointer-events: none; }
+.g-parse-badge { fill: var(--coral-soft); stroke: rgba(255, 143, 130, .75); stroke-width: 1; }
+.g-parse-badge-text { fill: var(--coral); font: 700 9px/1 var(--mono); pointer-events: none; }
 .g-node.is-added .pkg-card-rect, .g-node.is-added .file-card-rect { stroke: var(--cyan); }
 .g-node.is-modified .pkg-card-rect, .g-node.is-modified .file-card-rect { stroke: var(--yellow); }
 .g-node.is-removed .pkg-card-rect, .g-node.is-removed .file-card-rect { stroke: var(--coral); stroke-dasharray: 5 4; }
@@ -474,6 +479,7 @@ button.import-tag.import-more { border-style: dashed; background: transparent; c
 .g-edge-line.is-added { stroke: var(--cyan); opacity: .92; }
 .g-edge-line.is-modified { stroke: var(--yellow); opacity: .94; }
 .g-edge-line.is-removed { stroke: var(--coral); stroke-dasharray: 7 4; opacity: .85; }
+.g-edge-line.is-unknown { stroke: var(--muted); stroke-dasharray: 2 4; opacity: .6; }
 .g-edge-line.is-cycle { stroke: var(--coral); opacity: .9; }
 .g-edge.is-connected .g-edge-line { stroke: #7eeae5; opacity: 1; stroke-width: 3px !important; }
 .g-edge.is-connected.is-incoming .g-edge-line { stroke: #bfb4ff; }
@@ -685,7 +691,7 @@ button.import-tag.import-more { border-style: dashed; background: transparent; c
 .changes-folder { padding: 10px 8px 4px; color: var(--quiet); font: 10px var(--mono); }
 .changes-row {
   display: grid; align-items: center; gap: 10px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); cursor: pointer;
-  grid-template-columns: 8px minmax(120px, 1.1fr) 64px 64px 80px 64px minmax(0, 2fr) 24px auto;
+  grid-template-columns: 8px minmax(120px, 1.1fr) 64px 84px 80px 64px minmax(0, 2fr) 24px auto;
 }
 .changes-row:hover { background: rgba(255, 255, 255, .03); }
 .changes-dot { width: 8px; height: 8px; border-radius: 50%; }
@@ -702,11 +708,12 @@ button.import-tag.import-more { border-style: dashed; background: transparent; c
 .changes-status.modified { color: var(--yellow); }
 .changes-status.removed { color: var(--coral); }
 .changes-nature { justify-self: start; }
-.changes-nature.is-interface, .changes-nature.is-internal {
+.changes-nature.is-interface, .changes-nature.is-internal, .changes-nature.is-parse-error {
   padding: 1px 6px; border-radius: 99px; border: 1px solid var(--line); font: 10px/1.4 var(--mono);
 }
 .changes-nature.is-interface { border-color: rgba(170, 156, 255, .5); color: var(--violet); }
 .changes-nature.is-internal { color: var(--muted); }
+.changes-nature.is-parse-error { border-color: rgba(255, 143, 130, .5); color: var(--coral); white-space: nowrap; }
 .changes-count { color: var(--muted); font: 11px var(--mono); white-space: nowrap; }
 .changes-links { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; font-size: 11px; }
 .changes-link.is-direct { color: var(--ink); font-weight: 700; }

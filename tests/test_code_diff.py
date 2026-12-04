@@ -1,4 +1,3 @@
-import hashlib
 import subprocess
 import sys
 import tempfile
@@ -189,6 +188,13 @@ class SymbolChangesTests(unittest.TestCase):
             code_diff.symbol_changes(None, node), {"a": "removed", "b": "removed"}
         )
 
+    def test_either_side_that_did_not_parse_has_no_symbol_changes(self):
+        parsed = {"symbols": {"Order": {"hash": "1"}}}
+        unparsed = {"symbols": {}, "parseError": "m.py:7: invalid syntax"}
+        self.assertEqual(code_diff.symbol_changes(unparsed, parsed), {})
+        self.assertEqual(code_diff.symbol_changes(parsed, unparsed), {})
+        self.assertEqual(code_diff.symbol_changes(None, unparsed), {})
+
 
 class ModuleDiffsTests(unittest.TestCase):
     def _project(self, root):
@@ -354,25 +360,39 @@ class ModuleDiffsTests(unittest.TestCase):
             self.assertNotIn("orders.py", diffs)
             self.assertIn("created.py", diffs)
 
-    def test_unparsable_source_is_skipped_instead_of_failing_the_payload(self):
+    def test_unparsable_side_diffs_its_lines_but_leaves_symbols_doc_and_interface_unknown(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
-            broken = b"def broken(:\n"
-            (root / "broken.py").write_bytes(broken)
-            graph = {
-                "nodes": {
-                    "broken.py": {
-                        "hash": hashlib.sha256(broken).hexdigest(),
-                        "doc": "",
-                        "symbols": {},
-                    }
-                },
-                "edges": {},
-                "errors": [],
-            }
+            init_repo(root)
+            fine = '"""Orders."""\n\nTAX_RATE = 0.1\n\n\nclass Order:\n    pass\n'
+            (root / "breaks.py").write_text(fine, encoding="utf-8")
+            (root / "heals.py").write_text(fine + "\ndef broken(:\n", encoding="utf-8")
+            revision = commit_all(root)
+            (root / "breaks.py").write_text(
+                fine.replace("0.1", "0.2") + "\ndef broken(:\n", encoding="utf-8"
+            )
+            (root / "heals.py").write_text(fine.replace("0.1", "0.2"), encoding="utf-8")
+
+            diffs = code_diff.module_diffs(
+                root, revision, ae.analyze(root), ae.analyze(root, revision)
+            )
+
+            self.assertEqual(diffs["breaks.py"]["lines"], {"added": 3, "removed": 1})
+            self.assertIn(["+", None, 9, "def broken(:"], diffs["breaks.py"]["rows"])
+            self.assertEqual(diffs["heals.py"]["lines"], {"added": 1, "removed": 3})
+            for path in ("breaks.py", "heals.py"):
+                with self.subTest(path=path):
+                    self.assertEqual(diffs[path]["symbols"], {})
+                    self.assertIsNone(diffs[path]["doc"])
+                    self.assertIsNone(diffs[path]["interface"])
+
+    def test_undecodable_source_is_left_out_instead_of_failing_the_payload(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "raw.py").write_bytes(b"NAME = '\xff'\n")
             empty = {"nodes": {}, "edges": {}, "errors": []}
 
-            self.assertEqual(code_diff.module_diffs(root, None, graph, empty), {})
+            self.assertEqual(code_diff.module_diffs(root, None, ae.analyze(root), empty), {})
 
     def _package_project(self, root):
         init_repo(root)

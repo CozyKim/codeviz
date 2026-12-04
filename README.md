@@ -84,7 +84,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --diff --base main
 `--diff` compares the working tree with a Git revision, and the viewer opens on a **Changes** tab with two lists.
 
 - **BUSINESS VIEWS** has a card for each agent-made view that the change reaches. The card has one cell per step, node, or relationship. A cell takes the status color when the code that its evidence points to changed. It gets a dashed outline when that code imports a changed symbol or module, directly or through `__init__.py` re-exports.
-- **CODE CHANGES** lists the added, modified, and removed modules by folder, with tests folded away. Each row counts the changed symbols and lines and names the views that cite the module. An **Interface** badge means that the module, one of its symbols, or one of its imported modules was added or removed. Any other change is **Internal**. **Unreached** marks a module whose change reaches no view. **Diff** opens the diff of the whole file.
+- **CODE CHANGES** lists the added, modified, and removed modules by folder, with tests folded away. Each row counts the changed symbols and lines and names the views that cite the module. An **Interface** badge means that the module, one of its symbols, or one of its imported modules was added or removed. Any other change is **Internal**. A module with a syntax error stays in the list with a **Parse error** badge. **Unreached** marks a module whose change reaches no view. **Diff** opens the diff of the whole file.
 
 Click a card or a row to review the changes one at a time. A popup shows the module in the dependency graph, focused on its neighbors, or the view with its first changed item selected. Move through the items with the arrows or the queue at the side. The tabs behind the popup stay as you left them.
 
@@ -105,7 +105,7 @@ The screenshot compares [psf/requests](https://github.com/psf/requests) `v2.34.2
 The agent-made diagrams are not free-form drawings. Each step, node, and relationship carries evidence: a file `path` and an optional Python `symbol`.
 
 - `--refresh <type>` validates every path and symbol before it saves a view, and records a SHA-256 hash of the code it points to.
-- When that code changes or disappears later, the viewer marks the item `stale` (`modified` or `missing`). When its description changed too, a **Changed** button opens a diff of the saved and current text.
+- When that code changes or disappears later, the viewer marks the item `stale` (`modified`, `missing`, or `unparsed` when the file no longer parses). When its description changed too, a **Changed** button opens a diff of the saved and current text.
 - The agent skips a diagram type when the project has no evidence for it, instead of inventing one.
 
 ## Install

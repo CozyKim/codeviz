@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
 
 from analysis_engine import analyze, working_signature
-from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows
+from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows, unparsed
 from view_impact import ChangeIndex, annotate_views
 
 _INTERPRETED_VIEW_FOLDERS = {
@@ -36,7 +36,7 @@ _NETWORK_NODE_KINDS = {
     "state": frozenset({"state", "initial", "final"}),
 }
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_SCAN_CACHE_VERSION = 1
+_SCAN_CACHE_VERSION = 2
 
 
 def encode(value):
@@ -155,6 +155,11 @@ def extract_evidence(root, graph, item, label, errors):
         supplied_hash = supplied_hash.strip()
 
     if path in graph["nodes"]:
+        if unparsed(graph["nodes"][path]):
+            errors.append(
+                f"{label}: evidence file does not parse: {graph['nodes'][path]['parseError']}"
+            )
+            return None
         node = record(graph, path, symbol)
         if not node:
             detail = f"unknown symbol '{symbol}' in {path}" if symbol else f"unknown path {path}"
@@ -471,7 +476,12 @@ def load_views(root, state, graph, folder, fields, file_hash_cache=None):
                     ev_symbol = item.get("symbol", "")
                     ev_hash = item.get("hash", "")
                     saved_doc = item.get("doc", "")
-                    if ev_path in graph["nodes"]:
+                    if unparsed(graph["nodes"].get(ev_path)):
+                        item["stale"] = True
+                        item["staleReason"] = "unparsed"
+                        item["savedDoc"] = saved_doc
+                        item["doc"] = saved_doc
+                    elif ev_path in graph["nodes"]:
                         now = record(graph, ev_path, ev_symbol)
                         if now:
                             stale = ev_hash != now.get("hash")
@@ -587,6 +597,10 @@ def _first_doc_line(doc):
 
 def _symbols_with_status(symbol_status, status):
     return sorted(name for name, value in symbol_status.items() if value == status)
+
+
+def _parse_error_field(node):
+    return {"parseError": node["parseError"]} if unparsed(node) else {}
 
 
 def _views_signature(root, state, non_python_paths):
@@ -718,6 +732,7 @@ class Project:
                 "isTest": node.get("isTest", False),
                 "doc": _first_doc_line(node.get("doc", "")),
                 "symbolCount": len(node.get("symbols", {})),
+                **_parse_error_field(node),
             }
             if include_symbols:
                 entry["symbols"] = [
@@ -808,6 +823,7 @@ class Project:
                     "isTest": cur_nodes[p].get("isTest", False),
                     "doc": _first_doc_line(cur_nodes[p].get("doc", "")),
                     "symbolCount": len(cur_nodes[p].get("symbols", {})),
+                    **_parse_error_field(cur_nodes[p]),
                 }
                 for p in sorted(cur_nodes.keys() - base_nodes.keys())
             ]
@@ -825,10 +841,19 @@ class Project:
                         "addedSymbols": _symbols_with_status(symbol_status, "added"),
                         "removedSymbols": _symbols_with_status(symbol_status, "removed"),
                         "modifiedSymbols": _symbols_with_status(symbol_status, "modified"),
+                        **_parse_error_field(cur_nodes[p]),
                     }
                 )
-            cur_edges = graph["edges"]
-            base_edges = baseline["edges"]
+
+            def comparable_edges(edges):
+                return {
+                    key
+                    for key, edge in edges.items()
+                    if not unparsed(cur_nodes.get(edge["source"]), base_nodes.get(edge["source"]))
+                }
+
+            cur_edges = comparable_edges(graph["edges"])
+            base_edges = comparable_edges(baseline["edges"])
             code_changes = {
                 "available": True,
                 "base": ref,
@@ -836,8 +861,8 @@ class Project:
                 "addedModules": added_modules,
                 "removedModules": removed_modules,
                 "modifiedModules": modified_modules,
-                "addedEdgeCount": len(cur_edges.keys() - base_edges.keys()),
-                "removedEdgeCount": len(base_edges.keys() - cur_edges.keys()),
+                "addedEdgeCount": len(cur_edges - base_edges),
+                "removedEdgeCount": len(base_edges - cur_edges),
             }
 
         return {
