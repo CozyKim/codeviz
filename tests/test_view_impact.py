@@ -20,12 +20,16 @@ def unparsed(file_hash):
     return {"hash": file_hash, "symbols": {}, "constants": {}, "parseError": "m.py:9: invalid syntax"}
 
 
-def analyzed_index(base_files, current_files):
+def analyzed_index(base_files, current_files, *, raw_impacts=False):
     with tempfile.TemporaryDirectory() as base_dir, tempfile.TemporaryDirectory() as current_dir:
         for root, files in ((base_dir, base_files), (current_dir, current_files)):
             for relpath, text in files.items():
-                (Path(root) / relpath).write_text(text, encoding="utf-8")
-        return view_impact.ChangeIndex(ae.analyze(Path(current_dir)), ae.analyze(Path(base_dir)))
+                target = Path(root) / relpath
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+        return view_impact.ChangeIndex(
+            ae.analyze(Path(current_dir)), ae.analyze(Path(base_dir)), raw_impacts=raw_impacts
+        )
 
 def edge(source, target, names=(), type_only=False, reexports=None):
     result = {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
@@ -568,6 +572,124 @@ class AnnotateViewsTests(unittest.TestCase):
         self.assertEqual(
             view_impact.annotate_views(index, views),
             {"retry.py": {"direct": [], "indirect": [], "referenced": []}},
+        )
+
+
+class AstCodeImpactsTests(unittest.TestCase):
+    def test_docstring_comment_and_formatting_edits_do_not_trigger_indirect_impacts(self):
+        base_target = (
+            '"""Mod v1"""\n'
+            "RATE = 1 + 2\n\n"
+            "class Service:\n"
+            '    """Svc v1"""\n'
+            "    def run(self):\n"
+            '        """Run v1"""\n'
+            "        return 1\n\n"
+            "def helper():\n"
+            '    """Helper v1"""\n'
+            "    return 2\n"
+        )
+        cur_target = (
+            '"""Mod v2"""\n'
+            "# edited comment\n"
+            "RATE = (1 + 2)\n\n\n"
+            "class Service:\n"
+            '    """Svc v2"""\n'
+            "    def run(self):\n"
+            '        """Run v2"""\n'
+            "        return 1\n\n"
+            "def helper():\n"
+            '    """Helper v2"""\n'
+            "    return 2\n"
+        )
+        importers = {
+            "use_fn.py": "from target import helper\n",
+            "use_cls.py": "from target import Service\n",
+            "use_const.py": "from target import RATE\n",
+            "use_mod.py": "import target\n",
+            "use_star.py": "from target import *\n",
+        }
+        default_index = analyzed_index(
+            {"target.py": base_target, **importers},
+            {"target.py": cur_target, **importers},
+        )
+        self.assertEqual(
+            default_index.evidence_change("target.py", "helper"),
+            {"status": "modified", "scope": "symbol"},
+        )
+        self.assertEqual(
+            default_index.evidence_change("target.py", "Service"),
+            {"status": "modified", "scope": "symbol"},
+        )
+        self.assertEqual(
+            default_index.evidence_change("target.py", ""),
+            {"status": "modified", "scope": "module"},
+        )
+        for mod in importers:
+            self.assertEqual(default_index.evidence_impacts(mod), [], mod)
+
+        raw_index = analyzed_index(
+            {"target.py": base_target, **importers},
+            {"target.py": cur_target, **importers},
+            raw_impacts=True,
+        )
+        self.assertEqual(raw_index.evidence_impacts("use_fn.py"), [impact("target.py", ["helper"])])
+        self.assertEqual(raw_index.evidence_impacts("use_cls.py"), [impact("target.py", ["Service"])])
+        self.assertEqual(raw_index.evidence_impacts("use_const.py"), [impact("target.py", ["RATE"])])
+        self.assertEqual(raw_index.evidence_impacts("use_mod.py"), [impact("target.py", scope="module")])
+        self.assertEqual(
+            raw_index.evidence_impacts("use_star.py"),
+            [impact("target.py", ["RATE", "Service", "helper"])],
+        )
+
+    def test_mixed_docstring_and_code_edits_only_propagate_code_changes(self):
+        base_target = (
+            "def helper():\n"
+            '    """Doc v1"""\n'
+            "    return 1\n\n"
+            "def other():\n"
+            "    return 10\n"
+        )
+        cur_target = (
+            "def helper():\n"
+            '    """Doc v2"""\n'
+            "    return 1\n\n"
+            "def other():\n"
+            "    return 20\n"
+        )
+        files_base = {
+            "target.py": base_target,
+            "use_helper.py": "from target import helper\n",
+            "use_other.py": "from target import other\n",
+            "use_star.py": "from target import *\n",
+        }
+        files_cur = {**files_base, "target.py": cur_target}
+        index = analyzed_index(files_base, files_cur)
+
+        self.assertEqual(index.evidence_impacts("use_helper.py"), [])
+        self.assertEqual(index.evidence_impacts("use_other.py"), [impact("target.py", ["other"])])
+        self.assertEqual(index.evidence_impacts("use_star.py"), [impact("target.py", ["other"])])
+
+    def test_init_with_docstring_only_edit_still_forwards_reexported_code_change(self):
+        base = {
+            "pkg/__init__.py": '"""Pkg v1"""\nfrom .models import Order\n',
+            "pkg/models.py": "class Order:\n    def total(self):\n        return 1\n",
+            "app.py": "from pkg import Order\n",
+            "pkg_user.py": "import pkg\n",
+        }
+        cur = {
+            **base,
+            "pkg/__init__.py": '"""Pkg v2"""\nfrom .models import Order\n',
+            "pkg/models.py": "class Order:\n    def total(self):\n        return 2\n",
+        }
+        index = analyzed_index(base, cur)
+        self.assertEqual(
+            index.evidence_impacts("app.py"),
+            [impact("pkg/models.py", ["Order"], through=["pkg/__init__.py"])],
+        )
+        self.assertEqual(
+            index.evidence_impacts("pkg_user.py"),
+            [impact("pkg/models.py", scope="module", through=["pkg/__init__.py"])],
         )
 
 

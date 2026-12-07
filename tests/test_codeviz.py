@@ -954,6 +954,75 @@ class CodevizTests(unittest.TestCase):
                 proc.stdout.close()
                 proc.stderr.close()
 
+    def test_diff_raw_impacts_flag_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "src" / "app").mkdir(parents=True)
+            (root / "src" / "app" / "__init__.py").write_text("", encoding="utf-8")
+            target = root / "src" / "app" / "target.py"
+            target.write_text('def run():\n    """v1"""\n    return 1\n', encoding="utf-8")
+            (root / "src" / "app" / "caller.py").write_text(
+                "from app.target import run\n\ndef entry():\n    return run()\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            seq = {
+                "name": "call-flow",
+                "title": "Call flow",
+                "steps": [
+                    {
+                        "source": "Client",
+                        "target": "Caller",
+                        "label": "Call run",
+                        "path": "src/app/caller.py",
+                        "symbol": "entry",
+                    }
+                ],
+            }
+            refresh = run_cli(
+                "--project",
+                str(root),
+                "--refresh",
+                "sequence",
+                "--input",
+                "-",
+                input_bytes=json.dumps(seq).encode("utf-8"),
+            )
+            self.assertEqual(refresh.returncode, 0, refresh.stderr.decode())
+
+            target.write_text('def run():\n    """v2 docstring only"""\n    return 1\n', encoding="utf-8")
+
+            default_proc = run_cli("--project", str(root), "--diff", "--once")
+            self.assertEqual(default_proc.returncode, 0, default_proc.stderr.decode())
+            default_payload = json.loads(default_proc.stdout.decode("utf-8"))
+            self.assertNotIn("rawImpacts", default_payload)
+            self.assertIn("src/app/target.py", default_payload["moduleDiffs"])
+            self.assertNotIn("impacts", default_payload["sequences"][0]["steps"][0])
+
+            raw_proc = run_cli("--project", str(root), "--diff", "--raw-impacts", "--once")
+            self.assertEqual(raw_proc.returncode, 0, raw_proc.stderr.decode())
+            raw_payload = json.loads(raw_proc.stdout.decode("utf-8"))
+            self.assertIs(raw_payload["rawImpacts"], True)
+            self.assertEqual(
+                raw_payload["sequences"][0]["steps"][0]["impacts"],
+                [{"via": "src/app/target.py", "through": [], "names": ["run"], "scope": "symbol"}],
+            )
+
+            for bad_args in (
+                ("--project", str(root), "--raw-impacts"),
+                ("init", "--project", str(root), "--raw-impacts"),
+                ("inspect", "--project", str(root), "--raw-impacts"),
+                ("changes", "--project", str(root), "--raw-impacts"),
+                ("--project", str(root), "--refresh", "sequence", "--raw-impacts"),
+            ):
+                bad_proc = run_cli(*bad_args)
+                self.assertNotEqual(bad_proc.returncode, 0, bad_args)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -689,5 +689,70 @@ class ReexportResolutionTests(unittest.TestCase):
         self.assertEqual(edges["star.py|pkg/inner/impl.py"]["reexports"], {"Foo": chain})
 
 
+class CodeHashTests(unittest.TestCase):
+    def test_code_hash_ignores_docstrings_comments_and_formatting_but_hash_tracks_them(self):
+        v1 = (
+            '"""Module doc v1"""\n\n'
+            "RATE = 1 + 2\n\n"
+            "class Box:\n"
+            '    """Class doc v1"""\n'
+            "    def run(self, x):\n"
+            '        """Method doc v1"""\n'
+            "        return x + 1\n\n"
+            "    def stub(self):\n"
+            '        """Stub doc v1"""\n\n'
+            "def helper(n):\n"
+            '    """Helper doc v1"""\n'
+            "    return n * 2\n"
+        )
+        v2 = (
+            '"""Module doc v2\nmultiline"""\n'
+            "# leading comment\n"
+            "RATE = (1 + 2)  # inline comment\n\n\n"
+            "class Box:\n"
+            '    """Class doc v2"""\n'
+            "    def run(self, x):  # comment\n"
+            '        """Method doc v2"""\n'
+            "        return (x + 1)\n\n"
+            "    def stub(self):\n"
+            "        pass\n\n"
+            "def helper(n):\n"
+            "    return n * 2\n"
+        )
+        v3 = v1.replace("return n * 2", "return n * 3").replace("RATE = 1 + 2", "RATE = 1 + 3")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mod = root / "mod.py"
+            mod.write_text(v1, encoding="utf-8")
+            n1 = ae.analyze(root)["nodes"]["mod.py"]
+            mod.write_text(v2, encoding="utf-8")
+            n2 = ae.analyze(root)["nodes"]["mod.py"]
+            mod.write_text(v3, encoding="utf-8")
+            n3 = ae.analyze(root)["nodes"]["mod.py"]
+
+        self.assertNotEqual(n1["hash"], n2["hash"])
+        self.assertEqual(n1["codeHash"], n2["codeHash"])
+        self.assertNotEqual(n1["codeHash"], n3["codeHash"])
+        self.assertEqual(n1["constantCodeHashes"]["RATE"], n2["constantCodeHashes"]["RATE"])
+        self.assertNotEqual(n1["constantCodeHashes"]["RATE"], n3["constantCodeHashes"]["RATE"])
+
+        for sym in ("Box", "Box.run", "Box.stub", "helper"):
+            self.assertNotEqual(n1["symbols"][sym]["hash"], n2["symbols"][sym]["hash"])
+            self.assertEqual(n1["symbols"][sym]["codeHash"], n2["symbols"][sym]["codeHash"])
+
+        self.assertEqual(n1["symbols"]["Box"]["codeHash"], n3["symbols"]["Box"]["codeHash"])
+        self.assertNotEqual(n1["symbols"]["helper"]["codeHash"], n3["symbols"]["helper"]["codeHash"])
+
+    def test_unparsable_module_omits_code_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "broken.py").write_text("def oops(:\n", encoding="utf-8")
+            node = ae.analyze(root)["nodes"]["broken.py"]
+
+        self.assertNotIn("codeHash", node)
+        self.assertEqual(node["constantCodeHashes"], {})
+
+
 if __name__ == "__main__":
     unittest.main()

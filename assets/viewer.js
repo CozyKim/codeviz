@@ -893,6 +893,7 @@
       current,
       base,
       diff: Boolean(source.diff),
+      rawImpacts: Boolean(source.rawImpacts),
       baseLabel: asText(source.baseLabel, "Baseline snapshot"),
       // Short id of the compared Git commit; empty when the base is not a commit.
       baseCommit: asText(source.baseCommit),
@@ -921,14 +922,14 @@
     return "same";
   }
 
-  function edgeStatusFor(current, base, compare, sourceUnparsed) {
+  function edgeStatusFor(current, base, compare, sourceUnparsed, rawImpacts = false) {
     if (!compare) return "same";
     if (sourceUnparsed) return "unknown";
     if (!current && base) return "removed";
     if (current && !base) return "added";
     if (
       Boolean(current.typeOnly) !== Boolean(base.typeOnly) ||
-      (current.line || null) !== (base.line || null)
+      (rawImpacts && (current.line || null) !== (base.line || null))
     ) {
       return "modified";
     }
@@ -1017,7 +1018,7 @@
         key,
         current,
         base,
-        status: edgeStatusFor(current, base, compare, unparsedPaths.has(source)),
+        status: edgeStatusFor(current, base, compare, unparsedPaths.has(source), payload.rawImpacts),
         source,
         target: asText(ref.target, "?"),
         line: ref.line || null,

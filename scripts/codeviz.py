@@ -37,7 +37,7 @@ _NETWORK_NODE_KINDS = {
 }
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
-_SCAN_CACHE_VERSION = 4
+_SCAN_CACHE_VERSION = 5
 
 
 def encode(value):
@@ -656,13 +656,14 @@ def _collect_non_python_paths(payload, graph):
 
 
 class Project:
-    def __init__(self, root, diff=False, base=None):
+    def __init__(self, root, diff=False, base=None, raw_impacts=False):
         self.root = root
         self.state = root / ".codeviz"
         if not self.state.exists():
             write_atomic(self.state / ".gitignore", b"*\n")
         self.diff = diff
         self.base = base
+        self.raw_impacts = raw_impacts
         self.signature = None
         self.current = None
         self.base_key = None
@@ -890,6 +891,7 @@ class Project:
                 if (
                     isinstance(meta, dict)
                     and meta.get("version") == _SCAN_CACHE_VERSION
+                    and meta.get("python") == list(sys.version_info[:2])
                     and meta.get("signature") == signature
                 ):
                     cached = json.loads(self.current_path.read_bytes())
@@ -907,7 +909,13 @@ class Project:
         write_atomic(self.current_path, encode(graph))
         write_atomic(
             self.scan_cache_path,
-            encode({"version": _SCAN_CACHE_VERSION, "signature": signature}),
+            encode(
+                {
+                    "version": _SCAN_CACHE_VERSION,
+                    "python": list(sys.version_info[:2]),
+                    "signature": signature,
+                }
+            ),
         )
         self.current, self.signature = graph, signature
         return self.current
@@ -1001,7 +1009,7 @@ class Project:
 
         prev_non_python_paths = self._non_python_paths
         views_sig = _views_signature(self.root, self.state, prev_non_python_paths)
-        cache_key = (self.signature, self.diff, revision_key, views_sig)
+        cache_key = (self.signature, self.diff, revision_key, self.raw_impacts, views_sig)
         if cache_key == self._payload_cache_key and self._payload_cache is not None:
             return self._payload_cache
 
@@ -1033,12 +1041,14 @@ class Project:
                 self.root, self.base_key, graph, self.baseline
             )
             payload["moduleViews"] = annotate_views(
-                ChangeIndex(graph, self.baseline),
+                ChangeIndex(graph, self.baseline, raw_impacts=self.raw_impacts),
                 {
                     mode: payload[folder]
                     for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
                 },
             )
+            if self.raw_impacts:
+                payload["rawImpacts"] = True
             if self.base_key:
                 payload["baseCommit"] = self.base_key[:8]
 
@@ -1048,7 +1058,13 @@ class Project:
             if self._non_python_paths == prev_non_python_paths
             else _views_signature(self.root, self.state, self._non_python_paths)
         )
-        self._payload_cache_key = (self.signature, self.diff, revision_key, updated_sig)
+        self._payload_cache_key = (
+            self.signature,
+            self.diff,
+            revision_key,
+            self.raw_impacts,
+            updated_sig,
+        )
         self._payload_cache = payload
         return payload
 
@@ -1244,6 +1260,11 @@ def main():
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--base", metavar="GIT_REV")
     parser.add_argument(
+        "--raw-impacts",
+        action="store_true",
+        help="Compare indirect impacts and graph edge changes by raw source instead of AST code",
+    )
+    parser.add_argument(
         "--refresh", choices=["sequence", "context", "dataflow", "domain", "state"]
     )
     parser.add_argument("--input", metavar="CANDIDATE_JSON_OR_DASH")
@@ -1260,6 +1281,7 @@ def main():
         if (
             args.diff
             or args.base
+            or args.raw_impacts
             or args.refresh
             or args.input
             or args.once
@@ -1274,6 +1296,7 @@ def main():
         if (
             args.diff
             or args.base
+            or args.raw_impacts
             or args.refresh
             or args.input
             or args.once
@@ -1285,6 +1308,7 @@ def main():
     elif args.command == "changes":
         if (
             args.diff
+            or args.raw_impacts
             or args.refresh
             or args.input
             or args.once
@@ -1298,6 +1322,8 @@ def main():
     else:
         if args.path or args.symbols:
             parser.error("--path and --symbols require inspect")
+        if args.raw_impacts and not args.diff:
+            parser.error("--raw-impacts requires --diff")
         if (
             args.base
             and not args.diff
@@ -1315,7 +1341,7 @@ def main():
     root = args.project.resolve(strict=True)
     if not root.is_dir():
         parser.error("--project must be a directory")
-    project = Project(root, args.diff, args.base)
+    project = Project(root, args.diff, args.base, raw_impacts=args.raw_impacts)
 
     if args.command == "init":
         print(encode(project.initialize()).decode("utf-8"))

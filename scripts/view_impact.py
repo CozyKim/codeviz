@@ -13,11 +13,22 @@ _VIEW_LINKS = ("direct", "indirect", "referenced")
 
 
 class ChangeIndex:
-    """Module and symbol changes from *base_graph* to *current_graph*, looked up by evidence."""
+    """Module and symbol changes from *base_graph* to *current_graph*, looked up by evidence.
 
-    def __init__(self, current_graph: dict[str, object], base_graph: dict[str, object]):
+    Direct evidence changes compare raw source hashes; indirect impacts compare AST
+    ``codeHash`` unless *raw_impacts* is true.
+    """
+
+    def __init__(
+        self,
+        current_graph: dict[str, object],
+        base_graph: dict[str, object],
+        *,
+        raw_impacts: bool = False,
+    ):
         self._current: dict[str, dict] = current_graph["nodes"]
         self._base: dict[str, dict] = base_graph["nodes"]
+        self._raw_impacts = raw_impacts
         self._status: dict[str, str] = {}
         for path in self._current.keys() | self._base.keys():
             if path not in self._base:
@@ -27,6 +38,15 @@ class ChangeIndex:
             elif self._current[path].get("hash") != self._base[path].get("hash"):
                 self._status[path] = "modified"
         self.changed_modules: list[str] = sorted(self._status)
+        self._impact_status: dict[str, str] = {}
+        for path, status in self._status.items():
+            if (
+                raw_impacts
+                or status != "modified"
+                or unparsed(self._current[path], self._base[path])
+                or _node_changed(self._current[path], self._base[path], code_only=True)
+            ):
+                self._impact_status[path] = status
         self._outgoing: dict[str, list[dict]] = {}
         for import_edge in current_graph["edges"].values():
             if not import_edge["typeOnly"]:
@@ -63,10 +83,10 @@ class ChangeIndex:
 
     def _reach(self, target: str, names: set[str], through: list[str], found: dict[str, Impact]) -> None:
         edges = self._outgoing.get(target, ())
-        if target in self._status and unparsed(self._current.get(target), self._base.get(target)):
+        if target in self._impact_status and unparsed(self._current.get(target), self._base.get(target)):
             _merge(found, target, through, set(), "module")
-        elif target in self._status:
-            changed = self._changed_top_names(target)
+        elif target in self._impact_status:
+            changed = self._impact_top_names(target)
             node = self._current[target]
             defined = {name for name in node["symbols"] if "." not in name} | set(node["constants"])
             reexported = {name for name in names if any(_carries(e, name) for e in edges)}
@@ -84,6 +104,33 @@ class ChangeIndex:
             passed = _passed_names(names, import_edge)
             if passed is not None:
                 self._reach(import_edge["target"], passed, [*through, target], found)
+
+    def _impact_top_names(self, path: str) -> set[str]:
+        if self._raw_impacts:
+            return self._changed_top_names(path)
+        cur_node = self._current.get(path) or {}
+        base_node = self._base.get(path)
+        cur_syms = cur_node.get("symbols") or {}
+        base_syms = (base_node.get("symbols") or {}) if base_node is not None else {}
+        changed_syms = {
+            qualname.split(".")[0]
+            for qualname in cur_syms.keys() | base_syms.keys()
+            if qualname not in cur_syms
+            or qualname not in base_syms
+            or _node_changed(cur_syms[qualname], base_syms[qualname], code_only=True)
+        }
+        if "constantCodeHashes" in cur_node and (base_node is None or "constantCodeHashes" in base_node):
+            cur_consts = cur_node["constantCodeHashes"]
+            base_consts = base_node["constantCodeHashes"] if base_node is not None else {}
+        else:
+            cur_consts = cur_node.get("constants") or {}
+            base_consts = (base_node.get("constants") or {}) if base_node is not None else {}
+        changed_consts = {
+            name
+            for name in cur_consts.keys() | base_consts.keys()
+            if cur_consts.get(name) != base_consts.get(name)
+        }
+        return changed_syms | changed_consts
 
     def _changed_top_names(self, path: str) -> set[str]:
         current = self._current[path]["constants"]
@@ -183,6 +230,12 @@ def _passed_names(names: set[str], import_edge: dict) -> set[str] | None:
     if not carried:
         return None
     return carried if import_edge["imports"] else set()
+
+
+def _node_changed(current: dict, base: dict, *, code_only: bool) -> bool:
+    if code_only and "codeHash" in current and "codeHash" in base:
+        return current["codeHash"] != base["codeHash"]
+    return current.get("hash") != base.get("hash")
 
 
 def _module_name(path: str) -> str:

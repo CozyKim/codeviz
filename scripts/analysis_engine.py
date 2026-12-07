@@ -60,8 +60,10 @@ class _SourceFile:
 class _ParsedSource:
     doc: str
     source_hash: str
-    symbols: tuple[tuple[str, str, str, str, int], ...]
+    code_hash: str
+    symbols: tuple[tuple[str, str, str, str, str, int], ...]
     constants: tuple[tuple[str, str], ...]
+    constant_code_hashes: tuple[tuple[str, str], ...]
     imports: tuple[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool], ...]
     parse_error: str = ""
 
@@ -136,19 +138,29 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
     nodes: dict[str, dict[str, object]] = {}
     for relpath in sorted(parsed):
         item = parsed[relpath]
-        nodes[relpath] = {
+        node_dict: dict[str, object] = {
             "doc": item.doc,
             "hash": item.source_hash,
             "sizeBytes": sizes_by_path[relpath],
             "isTest": _is_test_path(relpath),
             "symbols": {
-                name: {"kind": kind, "doc": doc, "hash": source_hash, "line": line}
-                for name, kind, doc, source_hash, line in item.symbols
+                name: {
+                    "kind": kind,
+                    "doc": doc,
+                    "hash": source_hash,
+                    "codeHash": code_hash,
+                    "line": line,
+                }
+                for name, kind, doc, source_hash, code_hash, line in item.symbols
             },
             "constants": dict(item.constants),
+            "constantCodeHashes": dict(item.constant_code_hashes),
         }
+        if item.code_hash:
+            node_dict["codeHash"] = item.code_hash
         if item.parse_error:
-            nodes[relpath]["parseError"] = item.parse_error
+            node_dict["parseError"] = item.parse_error
+        nodes[relpath] = node_dict
 
     uses: list[_Use] = []
     reexports = _PackageReexports(parsed)
@@ -635,7 +647,7 @@ def _parse_or_unparsed(content: bytes, relpath: str, errors: list[str]) -> _Pars
     except (SyntaxError, UnicodeError, ValueError) as error:
         message = _format_parse_error(relpath, error)
         errors.append(message)
-        return _ParsedSource("", hashlib.sha256(content).hexdigest(), (), (), (), message)
+        return _ParsedSource("", hashlib.sha256(content).hexdigest(), "", (), (), (), (), message)
 
 
 def _parse_source(content: bytes, relpath: str) -> _ParsedSource:
@@ -675,17 +687,45 @@ def _visit_source(
     return source, tree, collector
 
 
+_DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _is_docstring_stmt(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def _strip_docstrings(node: ast.AST) -> None:
+    if isinstance(node, _DOCSTRING_OWNERS) and node.body and _is_docstring_stmt(node.body[0]):
+        del node.body[0]
+        if not isinstance(node, ast.Module) and not node.body:
+            node.body.append(ast.Pass())
+    for child in ast.iter_child_nodes(node):
+        _strip_docstrings(child)
+
+
+def _ast_code_bytes(node: ast.AST) -> bytes:
+    return ast.dump(node, include_attributes=False).encode("utf-8")
+
+
 def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
     _, tree, collector = _visit_source(content, relpath)
+    module_doc = ast.get_docstring(tree, clean=True) or ""
+    _strip_docstrings(tree)
+    module_code_hash = hashlib.sha256(_ast_code_bytes(tree)).hexdigest()
 
     grouped: dict[str, dict[str, object]] = {}
-    for qualname, kind, doc, source_bytes, lineno in collector.symbols:
+    for qualname, kind, doc, source_bytes, symbol_node, lineno in collector.symbols:
         entry = grouped.get(qualname)
         if entry is None:
             grouped[qualname] = {
                 "kind": kind,
                 "doc": doc,
                 "chunks": [source_bytes],
+                "nodes": [symbol_node],
                 "line": lineno,
             }
         else:
@@ -694,6 +734,9 @@ def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
             chunks = entry["chunks"]
             assert isinstance(chunks, list)
             chunks.append(source_bytes)
+            nodes = entry["nodes"]
+            assert isinstance(nodes, list)
+            nodes.append(symbol_node)
 
     symbols = tuple(
         (
@@ -701,18 +744,29 @@ def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
             str(entry["kind"]),
             str(entry["doc"]),
             hashlib.sha256(b"\n".join(entry["chunks"])).hexdigest(),  # type: ignore[arg-type]
+            hashlib.sha256(
+                b"\n".join(_ast_code_bytes(n) for n in entry["nodes"])  # type: ignore[attr-defined]
+            ).hexdigest(),
             int(entry["line"]),  # type: ignore[arg-type]
         )
         for qualname, entry in grouped.items()
     )
 
     return _ParsedSource(
-        doc=ast.get_docstring(tree, clean=True) or "",
+        doc=module_doc,
         source_hash=digest,
+        code_hash=module_code_hash,
         symbols=symbols,
         constants=tuple(
             (name, hashlib.sha256(b"\n".join(chunks)).hexdigest())
             for name, chunks in collector.constants.items()
+        ),
+        constant_code_hashes=tuple(
+            (
+                name,
+                hashlib.sha256(b"\n".join(_ast_code_bytes(n) for n in nodes)).hexdigest(),
+            )
+            for name, nodes in collector.constant_nodes.items()
         ),
         imports=tuple(collector.imports),
     )
@@ -781,8 +835,11 @@ class _SymbolAndImportCollector:
         # innermost entry decides whether a def is a method.
         self._scope_is_class: list[bool] = []
         self._in_type_checking = False
-        self.symbols: list[tuple[str, str, str, bytes, int]] = []
+        self.symbols: list[
+            tuple[str, str, str, bytes, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, int]
+        ] = []
         self.constants: dict[str, list[bytes]] = {}
+        self.constant_nodes: dict[str, list[ast.stmt]] = {}
         self.spans: list[tuple[str, int, int]] = []
         self.imports: list[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool]] = []
 
@@ -840,6 +897,7 @@ class _SymbolAndImportCollector:
                 _symbol_kind(node, bool(self._scope_is_class and self._scope_is_class[-1])),
                 ast.get_docstring(node, clean=True) or "",
                 self._span_source(*self._symbol_span(node)),
+                node,
                 node.lineno,
             )
         )
@@ -865,6 +923,7 @@ class _SymbolAndImportCollector:
         )
         for name in names:
             self.constants.setdefault(name, []).append(source)
+            self.constant_nodes.setdefault(name, []).append(node)
 
     @staticmethod
     def _symbol_span(
