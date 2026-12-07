@@ -11,7 +11,8 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 - **Base** draws the version at the base on its own, as it was saved, with no marks. Its inspector shows the saved fields and `saved L<n>`, without the **This change** block. A view that is gone now draws its saved version, and a new view or a view with no saved version shows a short message in place of the diagram.
 - A view created after the base shows as new, and a view that existed at the base and is gone joins its list as removed. A view with no version at the base draws unmarked under a banner. When no view has one, the control is disabled and a note says why.
 - In **Diff** and **Base**, the **Changes** tab has a card for each changed diagram with `+N ~N −N` counts, the tab dots follow diagram changes, and the review popup queues those cards. The URL keeps the mode as `b=1` for **Diff** and `b=base` for **Base** on the **Changes** tab and the interpreted views.
-- The `--diff` payload has a new `history` field on each interpreted view, plus `removedViews` and `historyNote`. An `--export` file carries them, so **Diff** and **Base** work offline.
+- In **Diff** and **Base**, a served viewer has **A** and **B** lists in each interpreted view's toolbar to compare any two saved versions of that diagram, or a saved version with the current one. The defaults are the base version and **Current**. The URL keeps a non-default pair as `va` and `vb`, and the **Changes** tab keeps comparing the base version with the current one.
+- The `--diff` payload has a new `history` field on each interpreted view, plus `removedViews` and `historyNote`. Each `history` lists the saved `versions` with `selected` and `currentHash`. An `--export` file carries them, so **Diff** and **Base** work offline. The local server compares two versions of a view at `/view-compare.json`.
 
 ## [0.3.0] - 2026-12-07
 

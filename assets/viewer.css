@@ -172,6 +172,11 @@ h3, p { margin: 0; }
 .chip-btn[disabled] { opacity: .4; cursor: not-allowed; }
 .chip-btn .key { color: var(--quiet); font: 10px var(--mono); }
 [data-diagram-toggle][hidden] { display: none; }
+.version-picks { display: inline-flex; align-items: center; gap: 6px; }
+.version-picks[hidden], .version-picks [hidden] { display: none; }
+.version-pick { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.version-pick select { max-width: 300px; }
+.version-arrow { color: var(--quiet); }
 .diagram-note { color: var(--muted); font-size: 11px; }
 .diagram-note[hidden] { display: none; }
 

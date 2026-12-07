@@ -111,6 +111,8 @@
     isStatic: Boolean(window.__CODEVIZ_STATIC_PAYLOAD__),
     noticeCollapsed: false,
     diagramVersion: "current",
+    versionPicks: new Map(),
+    pickGen: 0,
     mode: "graph",
     graph: {
       query: "",
@@ -246,6 +248,7 @@
     applyReviewQuery(state.mode === "changes" ? rawQuery : "");
     const params = new URLSearchParams(rawQuery);
     if (DIAGRAM_MODES.includes(state.mode)) state.diagramVersion = diagramVersionOf(rawQuery);
+    readVersionParams(params);
     if (!rawQuery) return;
 
     const d = params.get("d");
@@ -334,7 +337,10 @@
       params.set("review", state.changes.review);
       if (state.changes.reviewAt) params.set("at", state.changes.reviewAt);
     }
-    if (DIAGRAM_MODES.includes(state.mode) && showDiagramHistory()) params.set("b", DIAGRAM_PARAMS[shownVersion()]);
+    if (DIAGRAM_MODES.includes(state.mode) && showDiagramHistory()) {
+      params.set("b", DIAGRAM_PARAMS[shownVersion()]);
+      if (state.mode !== "changes") setVersionParams(params, state.mode);
+    }
     const qs = params.toString();
     const nextHash =
       state.mode === "graph" && !qs && !state.payload.diff ? "" : `#${state.mode}${qs ? `?${qs}` : ""}`;
@@ -351,6 +357,24 @@
     const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
     if (historyMode === "replace") history.replaceState(history.state, "", nextUrl);
     else history.pushState(params.has("review") ? { reviewDepth: (history.state?.reviewDepth || 0) + 1 } : null, "", nextUrl);
+  }
+
+  function setVersionParams(params, mode) {
+    const view = rawShownView(mode);
+    if (!view) return;
+    const pair = versionPair(mode, view);
+    const fallback = defaultVersions(view);
+    for (const side of ["a", "b"]) {
+      if (pair[side] !== fallback[side]) params.set(VERSION_PARAMS[side], pair[side].slice(0, 12));
+    }
+  }
+
+  function readVersionParams(params) {
+    if (state.mode !== "sequence" && !INTERPRETED_MODES.includes(state.mode)) return;
+    const key = `${state.mode}/${params.get("v") || shownViewName(state.mode)}`;
+    const raw = { a: params.get(VERSION_PARAMS.a), b: params.get(VERSION_PARAMS.b) };
+    if (raw.a || raw.b) state.versionPicks.set(key, raw);
+    else state.versionPicks.delete(key);
   }
 
   function handleHistoryNavigation() {
@@ -890,6 +914,7 @@
   };
   const VIEW_KEYS = ["sequences", ...Object.keys(NETWORK_VIEW_KINDS)];
   const HISTORY_STATUSES = ["matched", "new", "removed", "unavailable"];
+  const SHA256_RE = /^[0-9a-f]{64}$/;
 
   function normalizeView(key, rawView, index) {
     return key === "sequences" ? normalizeSequence(rawView, index) : normalizeNetworkView(rawView, index, key, ...NETWORK_VIEW_KINDS[key]);
@@ -918,6 +943,12 @@
       viewFields: Array.isArray(history.viewFields) ? history.viewFields.map((field) => asText(field)) : [],
       before: history.before && typeof history.before === "object" ? normalizeView(key, history.before, index) : null,
       pairs: { nodes: rows("nodes"), relationships: rows("relationships"), steps: rows("steps") },
+      versions: (Array.isArray(history.versions) ? history.versions : [])
+        .map(asRecord)
+        .filter((entry) => SHA256_RE.test(asText(entry.hash)))
+        .map((entry) => ({ hash: entry.hash, ts: asText(entry.ts), head: asText(entry.head) || null, clean: Boolean(entry.clean) })),
+      selected: asText(history.selected) || null,
+      currentHash: asText(history.currentHash) || null,
     };
   }
 
@@ -1158,28 +1189,36 @@
 
   const diagramViewCache = new WeakMap();
 
+  function mergeVersions(mode, shell, before, after, change) {
+    const empty = normalizeView(viewKey(mode), {}, 0);
+    const then = before || empty;
+    const now = after || empty;
+    const merged = { ...shell, diagramMode: true, titleBefore: change.viewFields.includes("title") ? then.title : null };
+    if (mode === "sequence") {
+      merged.steps = mergeDiagramItems(change.pairs.steps, now.steps, then.steps);
+      return merged;
+    }
+    merged.nodes = mergeDiagramItems(change.pairs.nodes, now.nodes, then.nodes);
+    const ids = new Set(merged.nodes.map((node) => node.id));
+    merged.relationships = mergeDiagramItems(
+      change.pairs.relationships,
+      now.relationships,
+      then.relationships,
+      (rel) => `rel-removed-${rel.index + 1}`
+    ).filter((rel) => ids.has(rel.source) && ids.has(rel.target));
+    if (!after) merged.system = then.system;
+    return merged;
+  }
+
   function diagramView(mode, view) {
     let merged = diagramViewCache.get(view);
     if (merged) return merged;
     const history = view.history;
-    merged = { ...view, diagramMode: true, titleBefore: null };
-    if (history && history.status !== "unavailable") {
-      const before = history.before || normalizeView(viewKey(mode), {}, 0);
-      merged.titleBefore = history.viewFields.includes("title") ? before.title : null;
-      if (mode === "sequence") {
-        merged.steps = mergeDiagramItems(history.pairs.steps, view.steps, before.steps);
-      } else {
-        merged.nodes = mergeDiagramItems(history.pairs.nodes, view.nodes, before.nodes);
-        const ids = new Set(merged.nodes.map((node) => node.id));
-        merged.relationships = mergeDiagramItems(
-          history.pairs.relationships,
-          view.relationships,
-          before.relationships,
-          (rel) => `rel-removed-${rel.index + 1}`
-        ).filter((rel) => ids.has(rel.source) && ids.has(rel.target));
-        if (view.removed) merged.system = before.system;
-      }
-    }
+    const sides = defaultVersions(view);
+    merged =
+      history && history.status !== "unavailable"
+        ? { ...mergeVersions(mode, view, history.before, view.removed ? null : view, history), sides }
+        : { ...view, diagramMode: true, titleBefore: null, sides };
     diagramViewCache.set(view, merged);
     return merged;
   }
@@ -1192,9 +1231,116 @@
 
   function baseView(view) {
     const history = view.history;
-    if (history?.before) return { ...history.before, name: view.name, history, removed: view.removed, baseMode: true };
+    const sides = defaultVersions(view);
+    if (history?.before) {
+      return { ...history.before, name: view.name, history, removed: view.removed, baseMode: true, pairs: history.pairs, sides };
+    }
     const missing = history?.status === "new" ? "new" : history?.reason === "no-base-commit" ? "no-base-commit" : "unavailable";
-    return { ...view, nodes: [], relationships: [], steps: [], baseMode: true, missing: BASE_MISSING[missing] };
+    return { ...view, nodes: [], relationships: [], steps: [], baseMode: true, missing: BASE_MISSING[missing], sides };
+  }
+
+  const NO_VERSION = "none";
+  const VERSION_PARAMS = { a: "va", b: "vb" };
+  const comparisons = new Map();
+
+  function defaultVersions(view) {
+    return { a: view.history?.selected || NO_VERSION, b: "current" };
+  }
+
+  function canPickVersions(view) {
+    return !state.isStatic && Boolean(view?.history?.versions.length);
+  }
+
+  function resolveVersion(view, side, raw) {
+    if (raw === "current") return raw;
+    if (raw === NO_VERSION) return side === "a" && !view.history.selected ? raw : null;
+    if (!raw || raw.length < 7) return null;
+    return view.history.versions.find((entry) => entry.hash.startsWith(raw))?.hash || null;
+  }
+
+  function isDefaultPair(view, pair) {
+    const fallback = defaultVersions(view);
+    return pair.a === fallback.a && pair.b === fallback.b;
+  }
+
+  function versionPair(mode, view) {
+    const fallback = defaultVersions(view);
+    const raw = canPickVersions(view) ? state.versionPicks.get(`${mode}/${view.name}`) : null;
+    if (!raw) return fallback;
+    return { a: resolveVersion(view, "a", raw.a) || fallback.a, b: resolveVersion(view, "b", raw.b) || fallback.b };
+  }
+
+  function isEmptyVersion(view, version) {
+    return version === NO_VERSION || (version === "current" && Boolean(view.removed));
+  }
+
+  async function fetchComparison(mode, view, pair) {
+    const key = viewKey(mode);
+    const emptyA = isEmptyVersion(view, pair.a);
+    const emptyB = isEmptyVersion(view, pair.b);
+    if (emptyA && emptyB) return { a: null, b: null, viewFields: [], pairs: { nodes: [], relationships: [], steps: [] } };
+    const query = new URLSearchParams({ type: mode, name: view.name, a: emptyA ? pair.b : pair.a, b: emptyB ? pair.a : pair.b });
+    const response = await fetch(`./view-compare.json?${query}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const raw = asRecord(await response.json());
+    const compared = normalizeHistory({ status: "matched", viewFields: raw.viewFields, pairs: raw.pairs }, key, 0);
+    const oneSided = (status, gone) =>
+      Object.fromEntries(
+        Object.entries(compared.pairs).map(([kind, rows]) => [
+          kind,
+          rows.map((row) => ({ ...row, [gone]: null, status, fields: [], moved: false })),
+        ])
+      );
+    return {
+      a: emptyA ? null : normalizeView(key, raw.a, 0),
+      b: emptyB ? null : normalizeView(key, raw.b, 0),
+      viewFields: emptyA || emptyB ? [] : compared.viewFields,
+      pairs: emptyA ? oneSided("added", "before") : emptyB ? oneSided("removed", "after") : compared.pairs,
+    };
+  }
+
+  function comparisonKey(mode, view, pair) {
+    const current = pair.a === "current" || pair.b === "current" ? view.history.currentHash : "";
+    return [mode, view.name, pair.a, pair.b, current].join("|");
+  }
+
+  function comparisonEntry(mode, view, pair) {
+    const key = comparisonKey(mode, view, pair);
+    let entry = comparisons.get(key);
+    if (entry) return entry;
+    entry = { status: "loading", memo: null };
+    entry.ready = fetchComparison(mode, view, pair)
+      .then(
+        (data) => Object.assign(entry, data, { status: "ok" }),
+        () => {
+          entry.status = "error";
+        }
+      )
+      .then(() => {
+        const shown = rawShownView(mode);
+        if (state.mode === mode && shown && comparisonKey(mode, shown, versionPair(mode, shown)) === key) renderActiveMode(false);
+      });
+    comparisons.set(key, entry);
+    return entry;
+  }
+
+  function pickedView(mode, view, pair, version) {
+    const entry = comparisonEntry(mode, view, pair);
+    const flags = version === "diff" ? { diagramMode: true, titleBefore: null } : { baseMode: true };
+    const shell = { ...view, nodes: [], relationships: [], steps: [], ...flags, picked: true, sides: pair };
+    if (entry.status !== "ok") {
+      return { ...shell, missing: entry.status === "error" ? "This version cannot be read." : "Loading this version…" };
+    }
+    if (entry.memo?.view === view && entry.memo.version === version) return entry.memo.shown;
+    const before = pair.a === "current" && entry.a ? view : entry.a;
+    const after = pair.b === "current" && entry.b ? view : entry.b;
+    const named = (content) => ({ ...content, name: view.name, history: view.history, removed: view.removed, picked: true, sides: pair });
+    let shown;
+    if (version === "diff") shown = { ...mergeVersions(mode, after ? named(after) : view, before, after, entry), picked: true, sides: pair };
+    else if (before) shown = { ...named(before), baseMode: true, pairs: entry.pairs };
+    else shown = { ...shell, missing: pair.a === NO_VERSION ? baseView(view).missing : "This view does not exist now." };
+    entry.memo = { view, version, shown };
+    return shown;
   }
 
   const DIAGRAM_PARAMS = { diff: "1", base: "base" };
@@ -1222,7 +1368,18 @@
     const view = viewList(mode).find((v) => v.name === name) || null;
     if (!view) return null;
     const version = shownVersion();
-    return version === "diff" ? diagramView(mode, view) : version === "base" ? baseView(view) : view;
+    if (version === "current") return view;
+    const pair = versionPair(mode, view);
+    if (!isDefaultPair(view, pair)) return pickedView(mode, view, pair, version);
+    return version === "diff" ? diagramView(mode, view) : baseView(view);
+  }
+
+  function shownViewName(mode) {
+    return mode === "sequence" ? state.sequence.name : state.interpreted[mode].name;
+  }
+
+  function rawShownView(mode) {
+    return viewList(mode).find((view) => view.name === shownViewName(mode)) || null;
   }
 
   function viewLabel(view) {
@@ -1428,6 +1585,75 @@
     base: "Draw each saved diagram as it was saved at the base",
   };
 
+  function versionTime(entry) {
+    const time = new Date(entry.ts);
+    if (Number.isNaN(time.getTime())) return entry.ts;
+    const pad = (value) => String(value).padStart(2, "0");
+    const date = `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())}`;
+    return `${date} ${pad(time.getHours())}:${pad(time.getMinutes())}`;
+  }
+
+  function versionOption(view, version) {
+    if (version === "current") return view.removed ? "Current (removed)" : "Current";
+    if (version === NO_VERSION) return "None at the base";
+    const entry = view.history.versions.find((candidate) => candidate.hash === version);
+    const meta = [versionTime(entry), entry.head ? entry.head.slice(0, 7) : "no commit", entry.clean ? "clean" : "uncommitted changes"];
+    const notes = [version === view.history.selected ? "(base)" : "", version === view.history.currentHash ? "(= current)" : ""];
+    return [meta.join(" · "), ...notes].filter(Boolean).join(" ");
+  }
+
+  function versionPhrase(view, version) {
+    if (version === "current") return view.removed ? "the current files (view removed)" : "the current diagram";
+    if (version === NO_VERSION) return "no version at the base";
+    const entry = view.history.versions.find((candidate) => candidate.hash === version);
+    return `the version saved ${versionTime(entry)} (${entry.head ? entry.head.slice(0, 7) : "no commit"})`;
+  }
+
+  function pickedModeLine(version, mode) {
+    const view = rawShownView(mode);
+    if (!view) return "";
+    const pair = versionPair(mode, view);
+    if (isDefaultPair(view, pair)) return "";
+    if (version === "diff") {
+      return `Diagram changes from ${versionPhrase(view, pair.a)} to ${versionPhrase(view, pair.b)}. Code change marks are hidden.`;
+    }
+    return `Showing ${versionPhrase(view, pair.a)} on its own.`;
+  }
+
+  function renderModeLine(line, version) {
+    const mode = line.closest(".panel")?.id.replace(/-panel$/, "");
+    const picked = version !== "current" && mode !== "changes" && DIAGRAM_MODES.includes(mode) ? pickedModeLine(version, mode) : "";
+    const text = picked || diagramModeLine(version, mode === "changes");
+    line.hidden = !text;
+    line.textContent = text;
+  }
+
+  function renderVersionPicks(mode) {
+    const panel = $(`${mode}-panel`);
+    const box = panel.querySelector("[data-version-picks]");
+    const view = rawShownView(mode);
+    const version = shownVersion();
+    box.hidden = version === "current" || !canPickVersions(view);
+    if (!box.hidden) {
+      const pair = versionPair(mode, view);
+      const hashes = view.history.versions.map((entry) => entry.hash);
+      const choices = { a: [...(view.history.selected ? [] : [NO_VERSION]), "current", ...hashes], b: ["current", ...hashes] };
+      for (const select of box.querySelectorAll("[data-version-pick]")) {
+        const side = select.dataset.versionPick;
+        select.replaceChildren(
+          ...choices[side].map((value) => {
+            const option = element("option", "", versionOption(view, value));
+            option.value = value;
+            return option;
+          })
+        );
+        select.value = pair[side];
+      }
+      for (const el of box.querySelectorAll("[data-version-b]")) el.hidden = version === "base";
+    }
+    for (const line of panel.querySelectorAll("[data-diagram-mode-line]")) renderModeLine(line, version);
+  }
+
   function diagramModeLine(version, onChanges) {
     const base = state.payload.baseLabel;
     if (version === "diff") return `Diagram changes since ${base}. Code change marks are hidden.`;
@@ -1449,11 +1675,7 @@
         btn.setAttribute("aria-pressed", String(btn.dataset.diagramVersion === version));
       }
     }
-    for (const line of document.querySelectorAll("[data-diagram-mode-line]")) {
-      const text = diagramModeLine(version, Boolean(line.closest("#changes-panel")));
-      line.hidden = !text;
-      line.textContent = text;
-    }
+    for (const line of document.querySelectorAll("[data-diagram-mode-line]")) renderModeLine(line, version);
     const noteEl = $("changes-diagram-note");
     noteEl.hidden = !note;
     noteEl.textContent = note;
@@ -1471,10 +1693,11 @@
   }
 
   function itemIdentity(view, kind, item) {
+    const sides = view.sides || { a: "", b: "current" };
     let after = item.index;
     if (item.diagram) after = item.diagram.after;
-    else if (view.baseMode) after = view.history.pairs[kind].find((pair) => pair.before === item.index)?.after ?? null;
-    return after === null ? `before:${item.index}` : `after:${after}`;
+    else if (view.baseMode) after = view.pairs[kind].find((pair) => pair.before === item.index)?.after ?? null;
+    return after === null ? `before:${sides.a}:${item.index}` : `after:${sides.b}:${after}`;
   }
 
   function selectedItemIdentity(mode) {
@@ -1487,11 +1710,30 @@
   }
 
   function setDiagramVersion(version) {
+    keepSelection(() => {
+      state.diagramVersion = version;
+    });
+  }
+
+  async function setVersionPick(mode, side, value) {
+    const view = rawShownView(mode);
+    if (!view) return;
+    const pair = { ...versionPair(mode, view), [side]: value };
+    const gen = ++state.pickGen;
+    if (!isDefaultPair(view, pair)) await comparisonEntry(mode, view, pair).ready;
+    if (gen !== state.pickGen) return;
+    keepSelection(() => {
+      if (isDefaultPair(view, pair)) state.versionPicks.delete(`${mode}/${view.name}`);
+      else state.versionPicks.set(`${mode}/${view.name}`, pair);
+    });
+  }
+
+  function keepSelection(change) {
     const sequence = shownView("sequence", state.sequence.name);
     const step = sequence?.steps[state.sequence.step];
     const stepId = step ? itemIdentity(sequence, "steps", step) : null;
     const picked = new Map(INTERPRETED_MODES.map((mode) => [mode, selectedItemIdentity(mode)]));
-    state.diagramVersion = version;
+    change();
     const nextSequence = shownView("sequence", state.sequence.name);
     const nextStep = stepId === null || !nextSequence ? -1 : nextSequence.steps.findIndex((s) => itemIdentity(nextSequence, "steps", s) === stepId);
     state.sequence.step = nextStep >= 0 ? nextStep : null;
@@ -5066,6 +5308,10 @@
     root.replaceChildren(box);
   }
 
+  function savedLines(view) {
+    return Boolean(view.baseMode) && view.sides?.a !== "current";
+  }
+
   function renderInterpretedInspector(mode) {
     const cfg = INTERPRETED_CONFIG[mode];
     const st = state.interpreted[mode];
@@ -5087,7 +5333,7 @@
     }
     const focal = mode === "context" && record.id === view.system;
     const kindLabel = focal ? cfg.kinds.focal : cfg.kinds[record.kind] || asText(record.kind).toUpperCase();
-    drawEvidencePanel(root, { isNode, record, kindLabel, focal, saved: Boolean(view.baseMode) }, view.nodes, isPreview);
+    drawEvidencePanel(root, { isNode, record, kindLabel, focal, saved: savedLines(view) }, view.nodes, isPreview);
   }
 
   function syncViewSelector(mode, views, emptyText) {
@@ -5155,6 +5401,7 @@
     if (view?.diagramMode) {
       const history = view.history;
       if (view.removed) kind = "removed";
+      else if (view.picked) kind = "";
       else if (history?.status === "new") kind = "new";
       else if (history?.status !== "matched") kind = history?.reason === "no-base-commit" ? "no-base-commit" : "no-snapshot";
       text = DIAGRAM_BANNERS[kind] || "";
@@ -5185,6 +5432,7 @@
     const empty = $(`${mode}-empty`);
     const summary = $(`${mode}-summary`);
     const gen = ++st.renderGen;
+    renderVersionPicks(mode);
     renderViewBanner(mode, view);
     renderBaseMissing(mode, view);
 
@@ -5233,7 +5481,7 @@
         ? "RIGHT"
         : cfg.direction;
 
-    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}|${view.diagramMode ? "b" : view.baseMode ? "base" : "a"}`;
+    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}|${view.diagramMode ? "b" : view.baseMode ? "base" : "a"}${view.picked ? `|${view.sides.a}|${view.sides.b}` : ""}`;
     let laidOut = elkCacheGet(layoutCacheKey);
     if (!laidOut) {
       laidOut = await runElkLayout({
@@ -5567,7 +5815,7 @@
       {
         isNode: false,
         record: { ...step, source: step.source, target: step.target },
-        saved: Boolean(sequence.baseMode),
+        saved: savedLines(sequence),
       },
       null
     );
@@ -5613,6 +5861,7 @@
       select.value = state.sequence.name;
     }
     syncViewSelector("sequence", list, "No sequences");
+    renderVersionPicks("sequence");
 
     const sequence = shownView("sequence", state.sequence.name);
     const svg = $("sequence-svg");
@@ -7014,6 +7263,11 @@
     for (const btn of document.querySelectorAll("[data-diagram-version]")) {
       btn.addEventListener("click", () => {
         if (btn.dataset.diagramVersion !== shownVersion()) setDiagramVersion(btn.dataset.diagramVersion);
+      });
+    }
+    for (const select of document.querySelectorAll("[data-version-pick]")) {
+      select.addEventListener("change", () => {
+        setVersionPick(select.closest(".panel").id.replace(/-panel$/, ""), select.dataset.versionPick, select.value);
       });
     }
 
