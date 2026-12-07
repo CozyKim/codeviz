@@ -92,7 +92,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --diff --base main
 
 Click a card or a row to review the changes one at a time. A popup shows the module in the dependency graph, focused on its neighbors, or the view with its first changed item selected. Move through the items with the arrows or the queue at the side. The tabs behind the popup stay as you left them. The browser's Back button steps back through what you did in the popup, and then closes it. `✕` or Esc closes it at once. The page URL links to the item and the view on screen.
 
-The views carry the same marks, and a dot on a tab shows that its views changed. Cyan, yellow, and coral mean only added, modified, and removed, each with a `+`, `~`, or `−` tag, and unchanged items fade until you hover over or select them. Select a marked item to see what changed, or which imports reach it, and open the diff from there. These marks compare with the `--base` revision. The `stale` marks still compare with the code at the time the view was saved.
+The views carry the same marks, and a dot on a tab shows that its views changed. Cyan, yellow, and coral mean only added, modified, and removed, each with a `+`, `~`, or `−` tag, and unchanged items fade until you hover over or select them. Select a marked item to see what changed, or which imports reach it, and open the diff from there. These marks compare with the `--base` revision. The `stale` marks still compare with the code at the time the view was saved. A docstring, comment, or formatting edit still marks its own module and symbols as changed, but it reaches no importer, and a moved import line does not mark a graph edge as changed. Pass `--raw-impacts` to count those edits too.
 
 In the dependency graph, the module inspector marks each symbol as added, modified, or removed, and shows its kind (`class`, `function`, `method`, or `property`) above the name. Click a changed symbol to see its source diff with Python syntax colors, either in full or as hunks only, in an inline or split layout.
 
@@ -138,6 +138,7 @@ python3 scripts/codeviz.py init --project <root>                      # static a
 python3 scripts/codeviz.py --project <root>                           # live local viewer (127.0.0.1)
 python3 scripts/codeviz.py --project <root> --export out.html         # single offline HTML file
 python3 scripts/codeviz.py --project <root> --diff [--base <rev>]     # compare the working tree with HEAD (or <rev>), starting on the Changes tab
+python3 scripts/codeviz.py --project <root> --diff --raw-impacts      # also count docstring, comment, and formatting edits as impacts
 python3 scripts/codeviz.py --project <root> --refresh <type> --input view.json   # validate and save a diagram
 python3 scripts/codeviz.py inspect --project <root> --symbols          # light listing of files and symbols
 python3 scripts/codeviz.py changes --project <root> [--base <rev>]      # stale views + code changes since HEAD (or <rev>), as JSON

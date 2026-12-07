@@ -2,22 +2,24 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - 2026-12-04
+## [0.3.0] - 2026-12-07
 
 ### Added
 
 - With `--diff`, the viewer opens on a new **Changes** tab. It has a card for each interpreted view that the change reaches. It also lists the changed modules by folder, with symbol and line counts, an **Interface** or **Internal** badge, and the views that cite each module. **Unreached** marks a module whose change reaches no view. Status and nature filters narrow the list, and test modules fold into `Tests (N)`. The summary line counts the unreached modules outside `Tests (N)`, or all of them when **Merge tests** is on.
 - **Diff** on a changed module opens the diff of the whole file, with **Prev** and **Next** buttons for the other listed modules.
 - Clicking a view card or a module row opens a review popup. It shows the module in the dependency graph, or the view at its first changed item, next to a queue of the other items. The popup leaves the other tabs as they were. The URL holds the item and the view inside the popup, so a link reopens both. Opening the popup and each move inside it, to another item or within the view, add one browser history entry. Back steps back through the moves and then closes the popup, and Forward replays them. `✕` and Esc close the popup in one step.
-- Interpreted views mark each step, node, and relationship that the change reaches. A status color with a `+`, `~`, or `−` tag means that the code its evidence points to changed, and diagonal stripes with a `mod` tag mean that the evidence is a whole file rather than one symbol. An ice-slate dotted mark with an `↳` tag means that this code imports a changed symbol or module, directly or through `__init__.py` re-exports. An imported constant or type alias counts only when its own assignment changed. The inspector and the step detail explain the mark and open the diff, and a dot marks each tab whose views changed.
+- Interpreted views mark each step, node, and relationship that the change reaches. A status color with a `+`, `~`, or `−` tag means that the code its evidence points to changed, and diagonal stripes with a `mod` tag mean that the evidence is a whole file rather than one symbol. An ice-slate dotted mark with an `↳` tag means that this code imports a changed symbol or module, directly or through `__init__.py` re-exports. An imported constant or type alias counts only when its own assignment changed, and a docstring, comment, or formatting edit reaches no importer. The inspector and the step detail explain the mark and open the diff, and a dot marks each tab whose views changed.
 - Every diagram except the size treemap has a **Legend** toggle in its toolbar, and the **Changes** tab shows its legend under the summary. A legend lists only the marks that its screen uses, and the change marks only with `--diff`.
 - The `--diff` payload has a new `moduleViews` field. Each `moduleDiffs` entry has `rows`, `lines`, and `interface`, and view items have `change` or `impacts`. An `--export` file holds its payload in `<script id="codeviz-payload">`.
-- Graph nodes have a new `constants` field with a hash of each module-level assignment, kept apart from `symbols`.
+- Graph nodes have a new `constants` field with a hash of each module-level assignment, kept apart from `symbols`. Parsed nodes and symbols also carry `codeHash`, and nodes `constantCodeHashes`, hashed from the syntax tree without docstrings, comments, formatting, or line numbers.
+- `--raw-impacts` with `--diff` compares indirect impacts by raw source instead, and marks a graph edge whose import line moved as modified.
 
 ### Changed
 
 - The dependency graph draws an import of a name that a package re-exports straight to the module that defines the name. The edge lists the `__init__.py` files that the name came through in a new `reexports` field, and the edge inspector shows them. `from pkg import sub` no longer adds an edge to `pkg/__init__.py`. A module's 1-hop focus and its review popup therefore show the modules that use its names, instead of everything that each `__init__.py` imports. The `1-hop (through __init__)` focus depth is gone, and a link with `fh=reexport` opens at 1-hop.
 - A changed `__init__.py` on the import path of an indirect impact now reaches that view indirectly, instead of showing **Unreached**. A change to `pkg/__init__.py` no longer reaches a module that only imports `from pkg import sub`.
+- With `--diff`, a graph edge whose import only moved to another line no longer shows as modified.
 - In the module inspector's dependency list, the `re-export` tag marks a dependency whose names came through package re-exports, instead of every dependency on an `__init__.py`.
 - Each mark now has one meaning. Cyan, yellow, and coral mean only added, modified, and removed, and removed lines are long-dashed with a hollow arrowhead. A selected or hovered item gets a white ring outside it, and the focus anchor a double ring with a `◎ Focus` tag, so a selected change keeps its color. Dependency cycles are magenta with a `↻` tag instead of coral. `stale` items get an orange `⟳ STALE` tag instead of a dashed yellow outline. `TYPE_CHECKING` imports are round-dotted with an open arrowhead. With `--diff`, unchanged items fade until hovered, selected, or connected, and the default sequence arrow and the `initial`, `final`, and process colors turn neutral.
 
