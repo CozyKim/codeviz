@@ -66,8 +66,9 @@ class ChangeIndex:
         if target in self._status and unparsed(self._current.get(target), self._base.get(target)):
             _merge(found, target, through, set(), "module")
         elif target in self._status:
-            changed = {qualname.split(".")[0] for qualname in self._changed_symbols(target)}
-            top_symbols = {name for name in self._current[target]["symbols"] if "." not in name}
+            changed = self._changed_top_names(target)
+            node = self._current[target]
+            defined = {name for name in node["symbols"] if "." not in name} | set(node["constants"])
             reexported = {name for name in names if any(_carries(e, name) for e in edges)}
             if not names:
                 _merge(found, target, through, set(), "module")
@@ -75,7 +76,7 @@ class ChangeIndex:
                 _merge(found, target, through, changed, "symbol" if changed else "module")
             if names & changed:
                 _merge(found, target, through, names & changed, "symbol")
-            if names - {"*"} - changed - top_symbols - reexported:
+            if names - {"*"} - changed - defined - reexported:
                 _merge(found, target, through, set(), "module")
         if PurePosixPath(target).name != "__init__.py" or target in through:
             return
@@ -83,6 +84,12 @@ class ChangeIndex:
             passed = _passed_names(names, import_edge)
             if passed is not None:
                 self._reach(import_edge["target"], passed, [*through, target], found)
+
+    def _changed_top_names(self, path: str) -> set[str]:
+        current = self._current[path]["constants"]
+        base = self._base[path]["constants"] if path in self._base else {}
+        constants = {name for name in current.keys() | base.keys() if current.get(name) != base.get(name)}
+        return {qualname.split(".")[0] for qualname in self._changed_symbols(path)} | constants
 
     def _changed_symbols(self, path: str) -> dict[str, str]:
         if path not in self._status:

@@ -36,7 +36,8 @@ _NETWORK_NODE_KINDS = {
     "state": frozenset({"state", "initial", "final"}),
 }
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_SCAN_CACHE_VERSION = 3
+_HEX_RE = re.compile(r"[0-9a-fA-F]+")
+_SCAN_CACHE_VERSION = 4
 
 
 def encode(value):
@@ -984,7 +985,10 @@ class Project:
                     self.baseline = analyze(self.root, revision)
                     self.base_key = revision
                 revision_key = revision
-                label = f"{ref} · {revision[:8]}"
+                if _HEX_RE.fullmatch(ref) and revision.startswith(ref.lower()):
+                    label = revision[:8]
+                else:
+                    label = f"{ref} · {revision[:8]}"
             elif self.base:
                 raise ValueError(f"Unknown Git revision: {ref}")
             elif git(self.root, "rev-parse", "--is-inside-work-tree") == "true":

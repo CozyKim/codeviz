@@ -6,12 +6,13 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 
 ### Added
 
-- With `--diff`, the viewer opens on a new **Changes** tab. It has a card for each interpreted view that the change reaches. It also lists the changed modules by folder, with symbol and line counts, an **Interface** or **Internal** badge, and the views that cite each module. **Unreached** marks a module whose change reaches no view. Status and nature filters narrow the list, and test modules fold into `Tests (N)`.
+- With `--diff`, the viewer opens on a new **Changes** tab. It has a card for each interpreted view that the change reaches. It also lists the changed modules by folder, with symbol and line counts, an **Interface** or **Internal** badge, and the views that cite each module. **Unreached** marks a module whose change reaches no view. Status and nature filters narrow the list, and test modules fold into `Tests (N)`. The summary line counts the unreached modules outside `Tests (N)`, or all of them when **Merge tests** is on.
 - **Diff** on a changed module opens the diff of the whole file, with **Prev** and **Next** buttons for the other listed modules.
 - Clicking a view card or a module row opens a review popup. It shows the module in the dependency graph, or the view at its first changed item, next to a queue of the other items. The popup leaves the other tabs as they were. The URL holds the item and the view inside the popup, so a link reopens both. Opening the popup and each move inside it, to another item or within the view, add one browser history entry. Back steps back through the moves and then closes the popup, and Forward replays them. `✕` and Esc close the popup in one step.
-- Interpreted views mark each step, node, and relationship that the change reaches. A status color with a `+`, `~`, or `−` tag means that the code its evidence points to changed, and diagonal stripes with a `mod` tag mean that the evidence is a whole file rather than one symbol. An ice-slate dotted mark with an `↳` tag means that this code imports a changed symbol or module, directly or through `__init__.py` re-exports. The inspector and the step detail explain the mark and open the diff, and a dot marks each tab whose views changed.
+- Interpreted views mark each step, node, and relationship that the change reaches. A status color with a `+`, `~`, or `−` tag means that the code its evidence points to changed, and diagonal stripes with a `mod` tag mean that the evidence is a whole file rather than one symbol. An ice-slate dotted mark with an `↳` tag means that this code imports a changed symbol or module, directly or through `__init__.py` re-exports. An imported constant or type alias counts only when its own assignment changed. The inspector and the step detail explain the mark and open the diff, and a dot marks each tab whose views changed.
 - Every diagram except the size treemap has a **Legend** toggle in its toolbar, and the **Changes** tab shows its legend under the summary. A legend lists only the marks that its screen uses, and the change marks only with `--diff`.
 - The `--diff` payload has a new `moduleViews` field. Each `moduleDiffs` entry has `rows`, `lines`, and `interface`, and view items have `change` or `impacts`. An `--export` file holds its payload in `<script id="codeviz-payload">`.
+- Graph nodes have a new `constants` field with a hash of each module-level assignment, kept apart from `symbols`.
 
 ### Changed
 
@@ -23,6 +24,7 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 ### Fixed
 
 - A Python file with a syntax error stays in the graph as a changed module with a **Parse error** badge and its error text. Before, the analyzer left it out, so `--diff` showed it as removed, marked its unchanged symbols as removed, dropped the import edges into it, and listed it under `removedModules` in `codeviz changes`. Its line diff is now correct, its symbols and outgoing imports show as unknown, view items that cite it compare at module scope, and its evidence becomes `stale` with the new `staleReason` `unparsed`. Graph nodes, `codeviz changes`, and `codeviz inspect` carry the error as `parseError`.
+- With `--base` set to a commit SHA or a prefix of one, the base label shows the short SHA once. Before, it showed the ref and then the same SHA again.
 - A link to a selected relationship in an interpreted view restores the selection. The viewer wrote such a link as `isel=relationship:<id>`, which it could not read back, and now writes `isel=edge:<id>`.
 
 ## [0.2.0] - 2026-12-02

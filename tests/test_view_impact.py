@@ -8,15 +8,24 @@ import analysis_engine as ae
 import view_impact
 
 
-def module(file_hash, symbols=None):
+def module(file_hash, symbols=None, constants=None):
     return {
         "hash": file_hash,
         "symbols": {name: {"hash": digest} for name, digest in (symbols or {}).items()},
+        "constants": dict(constants or {}),
     }
 
 
 def unparsed(file_hash):
-    return {"hash": file_hash, "symbols": {}, "parseError": "m.py:9: invalid syntax"}
+    return {"hash": file_hash, "symbols": {}, "constants": {}, "parseError": "m.py:9: invalid syntax"}
+
+
+def analyzed_index(base_files, current_files):
+    with tempfile.TemporaryDirectory() as base_dir, tempfile.TemporaryDirectory() as current_dir:
+        for root, files in ((base_dir, base_files), (current_dir, current_files)):
+            for relpath, text in files.items():
+                (Path(root) / relpath).write_text(text, encoding="utf-8")
+        return view_impact.ChangeIndex(ae.analyze(Path(current_dir)), ae.analyze(Path(base_dir)))
 
 def edge(source, target, names=(), type_only=False, reexports=None):
     result = {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
@@ -201,13 +210,52 @@ class EvidenceImpactsTests(unittest.TestCase):
         )
         self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", scope="module")])
 
-    def test_constant_import_from_a_changed_module_is_module_scope(self):
+    def test_import_of_a_name_the_module_neither_defines_nor_assigns_is_module_scope(self):
         index = change_index(
             {"m.py": module("m"), "models.py": module("1", {"Order": "o"})},
             {"m.py": module("m"), "models.py": module("2", {"Order": "o"})},
             [edge("m.py", "models.py", ["TAX_RATE"])],
         )
         self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", scope="module")])
+
+    def test_changed_constant_import_is_symbol_scope(self):
+        index = analyzed_index(
+            {"models.py": "TAX_RATE = 0.1\nVERSION = 1\n", "m.py": "from models import TAX_RATE\n"},
+            {"models.py": "TAX_RATE = 0.2\nVERSION = 1\n", "m.py": "from models import TAX_RATE\n"},
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", ["TAX_RATE"])])
+
+    def test_unchanged_constant_of_a_changed_module_is_not_an_impact(self):
+        importer = "from models import KST, Kind\n"
+        index = analyzed_index(
+            {"models.py": "KST = 9\nKind = int\n\ndef total():\n    return 1\n", "m.py": importer},
+            {"models.py": "KST = 9\nKind = int\n\ndef total():\n    return 2\n", "m.py": importer},
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [])
+
+    def test_added_and_removed_constant_imports_are_symbol_scope(self):
+        importer = "from models import NEW, OLD\n"
+        index = analyzed_index(
+            {"models.py": "OLD = 1\n", "m.py": importer},
+            {"models.py": "NEW = 2\n", "m.py": importer},
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", ["NEW", "OLD"])])
+
+    def test_name_bound_another_way_stays_module_scope(self):
+        importer = "from models import KEY\n"
+        index = analyzed_index(
+            {"models.py": "for KEY in (1,):\n    pass\n", "m.py": importer},
+            {"models.py": "for KEY in (2,):\n    pass\n", "m.py": importer},
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", scope="module")])
+
+    def test_star_import_takes_the_changed_constants(self):
+        importer = "from models import *\n"
+        index = analyzed_index(
+            {"models.py": "RATE = 1\nSAME = 2\n", "m.py": importer},
+            {"models.py": "RATE = 3\nSAME = 2\n", "m.py": importer},
+        )
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("models.py", ["RATE"])])
 
     def test_removed_symbol_import_stays_symbol_scope(self):
         index = change_index(
@@ -383,13 +431,13 @@ def fixture_index():
     base = {
         **same,
         "orders/service.py": module("1", {"place_order": "p", "cancel_order": "c"}),
-        "orders/models.py": module("1", {"Order": "o"}),
+        "orders/models.py": module("1", {"Order": "o"}, {"TAX_RATE": "t"}),
         "inventory/reserve.py": module("1", {"reserve": "r"}),
     }
     current = {
         **same,
         "orders/service.py": module("2", {"place_order": "p2", "cancel_order": "c"}),
-        "orders/models.py": module("2", {"Order": "o"}),
+        "orders/models.py": module("2", {"Order": "o"}, {"TAX_RATE": "t2"}),
         "utils/retry.py": module("1", {"retry": "r"}),
     }
     edges = [
@@ -458,7 +506,7 @@ class AnnotateViewsTests(unittest.TestCase):
             self.assertNotIn("impacts", item)
         self.assertEqual(
             views["state"][0]["relationships"][0]["impacts"],
-            [impact("orders/models.py", scope="module"), impact("orders/service.py", ["place_order"])],
+            [impact("orders/models.py", ["TAX_RATE"]), impact("orders/service.py", ["place_order"])],
         )
 
     def test_module_views_split_direct_indirect_and_referenced(self):

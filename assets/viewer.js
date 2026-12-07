@@ -5764,10 +5764,11 @@
     );
     const parts = [element("span", "changes-summary-base", state.payload.baseLabel), modules];
     if (model.viewCount) {
+      const listed = model.modules.filter((entry) => state.changes.mergeTests || !entry.isTest);
       parts.push(
         element("span", "", `${plural(directViews, "view")} directly affected`),
         element("span", "", `${model.cards.length - directViews} indirectly`),
-        element("span", "", `${model.modules.filter((entry) => entry.unreached).length} unreached`)
+        element("span", "", `${listed.filter((entry) => entry.unreached).length} unreached`)
       );
     }
     $("changes-summary").replaceChildren(...parts);
@@ -5971,6 +5972,7 @@
     });
     $("changes-merge-tests").addEventListener("click", () => {
       cs.mergeTests = !cs.mergeTests;
+      if (state.model?.changes) renderChangesSummary(state.model.changes);
       redraw();
     });
   }

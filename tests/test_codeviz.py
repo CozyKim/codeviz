@@ -564,6 +564,36 @@ class CodevizTests(unittest.TestCase):
             self.assertEqual(codeviz.Project(root, diff=True).payload()["baseCommit"], head[:8])
             self.assertNotIn("baseCommit", codeviz.Project(root).payload())
 
+    def test_base_label_names_a_commit_sha_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            self._make_sample_project(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "tag", "v1"], cwd=root, check=True)
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            labels = {
+                base: codeviz.Project(root, diff=True, base=base).payload()["baseLabel"]
+                for base in (head, head[:12], head[:6].upper(), "HEAD", "v1")
+            }
+
+        self.assertEqual(
+            labels,
+            {
+                head: head[:8],
+                head[:12]: head[:8],
+                head[:6].upper(): head[:8],
+                "HEAD": f"HEAD · {head[:8]}",
+                "v1": f"v1 · {head[:8]}",
+            },
+        )
+
     def _make_changed_order_flow(self, root: Path):
         self._make_sample_project(root)
         subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)

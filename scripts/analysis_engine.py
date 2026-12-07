@@ -61,6 +61,7 @@ class _ParsedSource:
     doc: str
     source_hash: str
     symbols: tuple[tuple[str, str, str, str, int], ...]
+    constants: tuple[tuple[str, str], ...]
     imports: tuple[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool], ...]
     parse_error: str = ""
 
@@ -144,6 +145,7 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
                 name: {"kind": kind, "doc": doc, "hash": source_hash, "line": line}
                 for name, kind, doc, source_hash, line in item.symbols
             },
+            "constants": dict(item.constants),
         }
         if item.parse_error:
             nodes[relpath]["parseError"] = item.parse_error
@@ -633,7 +635,7 @@ def _parse_or_unparsed(content: bytes, relpath: str, errors: list[str]) -> _Pars
     except (SyntaxError, UnicodeError, ValueError) as error:
         message = _format_parse_error(relpath, error)
         errors.append(message)
-        return _ParsedSource("", hashlib.sha256(content).hexdigest(), (), (), message)
+        return _ParsedSource("", hashlib.sha256(content).hexdigest(), (), (), (), message)
 
 
 def _parse_source(content: bytes, relpath: str) -> _ParsedSource:
@@ -708,6 +710,10 @@ def _parse_bytes(content: bytes, relpath: str, digest: str) -> _ParsedSource:
         doc=ast.get_docstring(tree, clean=True) or "",
         source_hash=digest,
         symbols=symbols,
+        constants=tuple(
+            (name, hashlib.sha256(b"\n".join(chunks)).hexdigest())
+            for name, chunks in collector.constants.items()
+        ),
         imports=tuple(collector.imports),
     )
 
@@ -749,6 +755,20 @@ def _alias_pairs(node: ast.Import | ast.ImportFrom) -> tuple[tuple[str, str | No
 
 _TRY_NODES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
 _MATCH_NODE = getattr(ast, "Match", None)
+_TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", None)
+_ASSIGNMENT_NODES = frozenset(
+    node for node in (ast.Assign, ast.AnnAssign, ast.AugAssign, _TYPE_ALIAS_NODE) if node is not None
+)
+
+
+def _bound_names(target: ast.expr) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [name for item in target.elts for name in _bound_names(item)]
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    return []
 
 
 class _SymbolAndImportCollector:
@@ -762,6 +782,7 @@ class _SymbolAndImportCollector:
         self._scope_is_class: list[bool] = []
         self._in_type_checking = False
         self.symbols: list[tuple[str, str, str, bytes, int]] = []
+        self.constants: dict[str, list[bytes]] = {}
         self.spans: list[tuple[str, int, int]] = []
         self.imports: list[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool]] = []
 
@@ -781,6 +802,8 @@ class _SymbolAndImportCollector:
                 self.imports.append(
                     (node.level, node.lineno, node.module, _alias_pairs(node), self._in_type_checking)
                 )
+            elif node_type in _ASSIGNMENT_NODES and not self._scope:
+                self._visit_assignment(node)
             elif node_type is ast.If:
                 previous = self._in_type_checking
                 if _is_type_checking_test(node.test):
@@ -816,7 +839,7 @@ class _SymbolAndImportCollector:
                 qualname,
                 _symbol_kind(node, bool(self._scope_is_class and self._scope_is_class[-1])),
                 ast.get_docstring(node, clean=True) or "",
-                self._symbol_source(node),
+                self._span_source(*self._symbol_span(node)),
                 node.lineno,
             )
         )
@@ -827,6 +850,21 @@ class _SymbolAndImportCollector:
         self._visit_body(node.body)
         self._scope_is_class.pop()
         self._scope.pop()
+
+    def _visit_assignment(self, node: ast.stmt) -> None:
+        if isinstance(node, ast.Assign):
+            names = [name for target in node.targets for name in _bound_names(target)]
+        elif isinstance(node, ast.AugAssign):
+            names = [name for name in _bound_names(node.target) if name in self.constants]
+        elif isinstance(node, ast.AnnAssign):
+            names = _bound_names(node.target)
+        else:
+            names = [node.name.id]
+        source = self._span_source(
+            node.lineno, node.col_offset, node.end_lineno or node.lineno, node.end_col_offset
+        )
+        for name in names:
+            self.constants.setdefault(name, []).append(source)
 
     @staticmethod
     def _symbol_span(
@@ -851,10 +889,9 @@ class _SymbolAndImportCollector:
             node.end_col_offset,
         )
 
-    def _symbol_source(
-        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    def _span_source(
+        self, start_line: int, start_column: int, end_line: int, end_column: int | None
     ) -> bytes:
-        start_line, start_column, end_line, end_column = self._symbol_span(node)
         if start_line == end_line:
             return self._line_bytes[start_line - 1][start_column:end_column]
         source: list[bytes] = []

@@ -181,6 +181,54 @@ class Order:
             h3 = ae.analyze(root)["nodes"]["one_liner.py"]["symbols"]["Box.quick"]["hash"]
             self.assertNotEqual(h1, h3)
 
+    def test_constants_hash_each_top_level_assignment_apart_from_symbols(self):
+        source = (
+            "import os\n"
+            "from typing import TypeAlias\n"
+            "RATE = 0.1\n"
+            "LOW, (HIGH, *REST) = 1, (2, 3)\n"
+            "LIMIT: int = 5\n"
+            "LIMIT += {}\n"
+            "COUNTER += 1\n"
+            "Money: TypeAlias = float\n"
+            "os.environ['MODE'] = 'x'\n"
+            "try:\n    SPEED = 'fast'\nexcept ImportError:\n    SPEED = '{}'\n"
+            "if os.name:\n    FLAG = 1\n"
+            "for KEY in ():\n    pass\n"
+            "class Box:\n    SIZE = 3\n\n"
+            "def run():\n    local = 1\n    return local\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "settings.py"
+            target.write_text(source.format(1, "slow"), encoding="utf-8")
+            node = ae.analyze(root)["nodes"]["settings.py"]
+            constants = node["constants"]
+
+            self.assertEqual(
+                set(constants), {"RATE", "LOW", "HIGH", "REST", "LIMIT", "Money", "SPEED", "FLAG"}
+            )
+            self.assertEqual(set(node["symbols"]), {"Box", "run"})
+            self.assertEqual(constants["LOW"], constants["HIGH"])
+            self.assertEqual(constants["LOW"], constants["REST"])
+
+            target.write_text(source.format(2, "slow"), encoding="utf-8")
+            limit_changed = ae.analyze(root)["nodes"]["settings.py"]["constants"]
+            target.write_text(source.format(1, "slower"), encoding="utf-8")
+            speed_changed = ae.analyze(root)["nodes"]["settings.py"]["constants"]
+
+        self.assertEqual({name for name in constants if constants[name] != limit_changed[name]}, {"LIMIT"})
+        self.assertEqual({name for name in constants if constants[name] != speed_changed[name]}, {"SPEED"})
+
+    @unittest.skipIf(sys.version_info < (3, 12), "the type statement needs Python 3.12")
+    def test_type_statement_is_a_constant(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "types_.py").write_text("type Pair = tuple[int, int]\n", encoding="utf-8")
+            node = ae.analyze(root)["nodes"]["types_.py"]
+        self.assertEqual(list(node["constants"]), ["Pair"])
+        self.assertEqual(node["symbols"], {})
+
     def test_type_checking_flag_and_mixed_import(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -366,13 +414,14 @@ def Helper():
 
                     node = graph["nodes"]["pkg/models.py"]
                     self.assertEqual(
-                        {key: node[key] for key in ("doc", "hash", "sizeBytes", "isTest", "symbols")},
+                        {key: node[key] for key in ("doc", "hash", "sizeBytes", "isTest", "symbols", "constants")},
                         {
                             "doc": "",
                             "hash": hashlib.sha256(broken).hexdigest(),
                             "sizeBytes": len(broken),
                             "isTest": False,
                             "symbols": {},
+                            "constants": {},
                         },
                     )
                     self.assertTrue(node["parseError"].startswith("pkg/models.py:7: "))
