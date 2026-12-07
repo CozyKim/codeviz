@@ -14,6 +14,10 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 - In **Diff** and **Base**, a served viewer has **A** and **B** lists in each interpreted view's toolbar to compare any two saved versions of that diagram, or a saved version with the current one. The defaults are the base version and **Current**. The URL keeps a non-default pair as `va` and `vb`, and the **Changes** tab keeps comparing the base version with the current one.
 - The `--diff` payload has a new `history` field on each interpreted view, plus `removedViews` and `historyNote`. Each `history` lists the saved `versions` with `selected` and `currentHash`. An `--export` file carries them, so **Diff** and **Base** work offline. The local server compares two versions of a view at `/view-compare.json`.
 
+### Changed
+
+- Change and `⟳ STALE` tags on interpreted views no longer cover labels or card text. A relationship carries its tags on its edge line beside the label box, a node in the top-right corner of its header, and a state capsule above the card. Sequence steps leave room for their tag and stale glyph.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
