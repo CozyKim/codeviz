@@ -1079,8 +1079,17 @@ class Project:
                 ChangeIndex(graph, self.baseline, raw_impacts=self.raw_impacts),
                 views_by_mode,
             )
+            saved_names = {
+                mode: {path.stem for path in (self.state / "views" / folder).glob("*.json")}
+                for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
+            }
             removed_views, history_note = view_history.attach(
-                self.root, self.state / "history", self.base_key, self.baseline, views_by_mode
+                self.root,
+                self.state / "history",
+                self.base_key,
+                self.baseline,
+                views_by_mode,
+                saved_names,
             )
             payload["removedViews"] = {
                 _INTERPRETED_VIEW_FOLDERS[mode]: views for mode, views in removed_views.items()

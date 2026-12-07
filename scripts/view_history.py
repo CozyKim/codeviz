@@ -138,12 +138,13 @@ def attach(
     base: str | None,
     base_graph: dict[str, object],
     views: dict[str, list[dict]],
+    saved: dict[str, set[str]],
 ) -> tuple[dict[str, list[dict]], str]:
     """Add ``history`` to every view in *views* and return ``(removed views, note reason)``.
 
-    *views* and the removed views are keyed by view type.  The note reason is ``""`` unless no
-    view has a usable history.  *base* is the full base commit SHA, or ``None`` before the first
-    commit.
+    *views*, *saved* (the names of the view files on disk) and the removed views are keyed by view
+    type; a name in *views* or *saved* is never removed.  The note reason is ``""`` unless no view
+    has a usable history.  *base* is the full base commit SHA, or ``None`` before the first commit.
     """
 
     removed: dict[str, list[dict]] = {view_type: [] for view_type in _ITEM_FIELDS}
@@ -164,6 +165,7 @@ def attach(
             usable = usable or selection.status != "unavailable"
 
     present = {(view_type, view["name"]) for view_type, view_list in views.items() for view in view_list}
+    present.update((view_type, name) for view_type, names in saved.items() for name in names)
     for (view_type, name), view_entries in sorted(entries.items(), key=lambda item: item[0][1]):
         if (view_type, name) in present:
             continue

@@ -470,6 +470,18 @@ class SelectTests(RepoTestCase):
 
         self.assertEqual([(view["name"], view["title"]) for view in removed], [("old-flow", "old v0")])
 
+    def test_a_view_file_that_fails_to_load_is_not_removed(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        repo.save("sequence", flow("V0", PLACE, name="broken"))
+        (repo.root / ".codeviz" / "views" / "sequences" / "broken.json").write_text("{", encoding="utf-8")
+
+        payload = repo.payload(base)
+
+        self.assertEqual(payload["removedViews"]["sequences"], [])
+        self.assertEqual([error.split(":")[0] for error in payload["viewErrors"]], ["sequences/broken.json"])
+
     def test_a_deleted_view_without_a_base_snapshot_is_not_listed(self):
         repo = self.repo()
         repo.init()
