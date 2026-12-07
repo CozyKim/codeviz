@@ -110,7 +110,7 @@
     lastSyncedHash: "",
     isStatic: Boolean(window.__CODEVIZ_STATIC_PAYLOAD__),
     noticeCollapsed: false,
-    diagramDiff: false,
+    diagramVersion: "current",
     mode: "graph",
     graph: {
       query: "",
@@ -245,7 +245,7 @@
     }
     applyReviewQuery(state.mode === "changes" ? rawQuery : "");
     const params = new URLSearchParams(rawQuery);
-    if (DIAGRAM_MODES.includes(state.mode)) state.diagramDiff = params.get("b") === "1";
+    if (DIAGRAM_MODES.includes(state.mode)) state.diagramVersion = diagramVersionOf(rawQuery);
     if (!rawQuery) return;
 
     const d = params.get("d");
@@ -334,7 +334,7 @@
       params.set("review", state.changes.review);
       if (state.changes.reviewAt) params.set("at", state.changes.reviewAt);
     }
-    if (DIAGRAM_MODES.includes(state.mode) && showDiagramDiff()) params.set("b", "1");
+    if (DIAGRAM_MODES.includes(state.mode) && showDiagramHistory()) params.set("b", DIAGRAM_PARAMS[shownVersion()]);
     const qs = params.toString();
     const nextHash =
       state.mode === "graph" && !qs && !state.payload.diff ? "" : `#${state.mode}${qs ? `?${qs}` : ""}`;
@@ -363,20 +363,20 @@
     if (window.location.hash === state.lastSyncedHash) return;
     const prevMode = state.mode;
     const prevGraphSig = graphLayoutSignature();
-    const prevDiagram = state.diagramDiff;
+    const prevDiagram = state.diagramVersion;
     state.lastSyncedHash = window.location.hash;
     const next = splitUrlHash();
     if (prevMode === "changes" && next.mode === "changes") {
       applyReviewQuery(next.query);
-      state.diagramDiff = new URLSearchParams(next.query).get("b") === "1";
-      if (state.diagramDiff !== prevDiagram) renderDiagramDiffState();
+      state.diagramVersion = diagramVersionOf(next.query);
+      if (state.diagramVersion !== prevDiagram) renderDiagramDiffState();
       renderReviewPopup();
       return;
     }
     state.restoringHistory = true;
     const gen = ++state.restoreGen;
     applyStateFromHash();
-    if (state.diagramDiff !== prevDiagram) renderDiagramDiffState();
+    if (state.diagramVersion !== prevDiagram) renderDiagramDiffState();
     if (prevMode === "changes") renderReviewPopup();
 
     if (
@@ -1184,19 +1184,45 @@
     return merged;
   }
 
-  function showDiagramDiff() {
-    return state.diagramDiff && Boolean(state.model?.changes?.diagram.ready);
+  const BASE_MISSING = {
+    new: "This view did not exist at the base.",
+    "no-base-commit": "The base is before the first commit, so there is no saved version.",
+    unavailable: "No saved version at the base.",
+  };
+
+  function baseView(view) {
+    const history = view.history;
+    if (history?.before) return { ...history.before, name: view.name, history, removed: view.removed, baseMode: true };
+    const missing = history?.status === "new" ? "new" : history?.reason === "no-base-commit" ? "no-base-commit" : "unavailable";
+    return { ...view, nodes: [], relationships: [], steps: [], baseMode: true, missing: BASE_MISSING[missing] };
+  }
+
+  const DIAGRAM_PARAMS = { diff: "1", base: "base" };
+
+  function diagramVersionOf(query) {
+    const value = new URLSearchParams(query).get("b");
+    return Object.keys(DIAGRAM_PARAMS).find((version) => DIAGRAM_PARAMS[version] === value) || "current";
+  }
+
+  function shownVersion() {
+    return state.model?.changes?.diagram.ready ? state.diagramVersion : "current";
+  }
+
+  function showDiagramHistory() {
+    return shownVersion() !== "current";
   }
 
   function viewList(mode) {
     const key = viewKey(mode);
     const current = state.payload?.[key] || [];
-    return showDiagramDiff() ? [...current, ...state.payload.removedViews[key]] : current;
+    return showDiagramHistory() ? [...current, ...state.payload.removedViews[key]] : current;
   }
 
   function shownView(mode, name) {
     const view = viewList(mode).find((v) => v.name === name) || null;
-    return view && showDiagramDiff() ? diagramView(mode, view) : view;
+    if (!view) return null;
+    const version = shownVersion();
+    return version === "diff" ? diagramView(mode, view) : version === "base" ? baseView(view) : view;
   }
 
   function viewLabel(view) {
@@ -1204,6 +1230,7 @@
   }
 
   function markOf(view, item) {
+    if (view.baseMode) return { key: "plain", module: false };
     if (!view.diagramMode) return changeMark(item);
     const change = item.diagram;
     if (!change) return { key: "plain", module: false };
@@ -1367,15 +1394,15 @@
   }
 
   function renderLegends() {
-    const diagram = showDiagramDiff();
+    const version = shownVersion();
     for (const box of document.querySelectorAll("[data-legend]")) {
       const screen = box.dataset.legend;
       const entries = [];
-      const diagramScreen = diagram && screen !== "graph";
+      const shown = screen === "graph" ? "current" : screen === "changes" && version === "base" ? "diff" : version;
       for (const [key, row] of Object.entries(MARKS)) {
         const label = legendLabel(row, screen);
         if (!label || (row.diff && !state.model.compare)) continue;
-        if (diagramScreen ? row.diff : row.diagram) continue;
+        if (shown === "current" ? row.diagram : shown === "diff" ? row.diff : row.diff || row.diagram) continue;
         const entry = element("span", "legend-entry");
         if (row.title) entry.title = row.title;
         entry.append(legendSample(screen, key, row), element("span", "legend-label", label));
@@ -1392,24 +1419,40 @@
   }
 
   function changesHash() {
-    return showDiagramDiff() ? "#changes?b=1" : "#changes";
+    return showDiagramHistory() ? `#changes?b=${DIAGRAM_PARAMS[shownVersion()]}` : "#changes";
+  }
+
+  const DIAGRAM_VERSION_TITLES = {
+    current: "Draw the current diagram with code change marks",
+    diff: "Draw each saved diagram against its version at the base",
+    base: "Draw each saved diagram as it was saved at the base",
+  };
+
+  function diagramModeLine(version, onChanges) {
+    const base = state.payload.baseLabel;
+    if (version === "diff") return `Diagram changes since ${base}. Code change marks are hidden.`;
+    if (version !== "base") return "";
+    if (onChanges) return `Base version at ${base}. Cards list diagram changes, and views open as they were saved then.`;
+    return `Base version at ${base}. Diagrams are drawn as they were saved then.`;
   }
 
   function renderDiagramToggles() {
     const visible = Boolean(state.payload?.diff && state.payload.hasHistory);
     const ready = Boolean(state.model?.changes?.diagram.ready);
     const note = visible && !ready ? state.payload.historyNote : "";
-    const on = showDiagramDiff();
-    for (const btn of document.querySelectorAll("[data-diagram-toggle]")) {
-      btn.hidden = !visible;
-      btn.disabled = !ready;
-      btn.title = note || "Draw each saved diagram against its version at the base";
-      btn.textContent = on ? "Diagram vs base: on" : "Diagram vs base";
-      btn.setAttribute("aria-pressed", String(on));
+    const version = shownVersion();
+    for (const group of document.querySelectorAll("[data-diagram-toggle]")) {
+      group.hidden = !visible;
+      for (const btn of group.querySelectorAll("[data-diagram-version]")) {
+        btn.disabled = !ready;
+        btn.title = note || DIAGRAM_VERSION_TITLES[btn.dataset.diagramVersion];
+        btn.setAttribute("aria-pressed", String(btn.dataset.diagramVersion === version));
+      }
     }
     for (const line of document.querySelectorAll("[data-diagram-mode-line]")) {
-      line.hidden = !on;
-      line.textContent = on ? `Diagram changes since ${state.payload.baseLabel}. Code change marks are hidden.` : "";
+      const text = diagramModeLine(version, Boolean(line.closest("#changes-panel")));
+      line.hidden = !text;
+      line.textContent = text;
     }
     const noteEl = $("changes-diagram-note");
     noteEl.hidden = !note;
@@ -1427,34 +1470,48 @@
     }
   }
 
-  function storedStepIndex(step) {
-    return step.diagram ? step.diagram.after : step.index;
+  function itemIdentity(view, kind, item) {
+    let after = item.index;
+    if (item.diagram) after = item.diagram.after;
+    else if (view.baseMode) after = view.history.pairs[kind].find((pair) => pair.before === item.index)?.after ?? null;
+    return after === null ? `before:${item.index}` : `after:${after}`;
   }
 
-  function setDiagramDiff(on) {
-    const step = shownView("sequence", state.sequence.name)?.steps[state.sequence.step];
-    const stepIndex = step ? storedStepIndex(step) : null;
-    state.diagramDiff = on;
-    const steps = shownView("sequence", state.sequence.name)?.steps || [];
-    const nextStep = stepIndex === null ? -1 : steps.findIndex((s) => storedStepIndex(s) === stepIndex);
+  function selectedItemIdentity(mode) {
+    const st = state.interpreted[mode];
+    const view = shownView(mode, st.name);
+    if (!view || !st.selected) return null;
+    const kind = st.selected.type === "node" ? "nodes" : "relationships";
+    const item = view[kind].find((it) => it.id === st.selected.key);
+    return item ? { kind, id: itemIdentity(view, kind, item) } : null;
+  }
+
+  function setDiagramVersion(version) {
+    const sequence = shownView("sequence", state.sequence.name);
+    const step = sequence?.steps[state.sequence.step];
+    const stepId = step ? itemIdentity(sequence, "steps", step) : null;
+    const picked = new Map(INTERPRETED_MODES.map((mode) => [mode, selectedItemIdentity(mode)]));
+    state.diagramVersion = version;
+    const nextSequence = shownView("sequence", state.sequence.name);
+    const nextStep = stepId === null || !nextSequence ? -1 : nextSequence.steps.findIndex((s) => itemIdentity(nextSequence, "steps", s) === stepId);
     state.sequence.step = nextStep >= 0 ? nextStep : null;
     for (const mode of INTERPRETED_MODES) {
       const st = state.interpreted[mode];
       const view = shownView(mode, st.name);
-      const kept =
-        view && st.selected && viewItems(mode, view).some(({ target }) => target.type === st.selected.type && target.key === st.selected.key);
-      st.selected = kept ? st.selected : null;
+      const pick = picked.get(mode);
+      const item = pick && view?.[pick.kind].find((it) => itemIdentity(view, pick.kind, it) === pick.id);
+      st.selected = item ? { type: st.selected.type, key: item.id } : null;
       st.hover = null;
     }
     renderDiagramDiffState();
     renderActiveMode(true);
   }
 
-  function viewItemHash(mode, name, target, diagram = false) {
+  function viewItemHash(mode, name, target, version = "current") {
     const params = new URLSearchParams({ v: name });
     if (target && mode === "sequence") params.set("step", String(target.step));
     else if (target) params.set("isel", interpretedHashRef(target));
-    if (diagram) params.set("b", "1");
+    if (version !== "current") params.set("b", DIAGRAM_PARAMS[version]);
     return `#${mode}?${params}`;
   }
 
@@ -1576,7 +1633,7 @@
       cells,
       counts,
       total,
-      hash: viewItemHash(mode, view.name, first?.target || null, true),
+      hash: viewItemHash(mode, view.name, first?.target || null, "diff"),
     };
   }
 
@@ -1683,7 +1740,7 @@
       domain: state.payload?.domains.length || 0,
       state: state.payload?.states.length || 0,
     };
-    const diagram = showDiagramDiff();
+    const diagram = showDiagramHistory();
     const cards = (diagram ? state.model.changes.diagram.cards : state.model?.changes?.cards) || [];
     document.querySelectorAll(".mode-tab").forEach((tab) => {
       const mode = tab.dataset.mode;
@@ -4977,7 +5034,7 @@
     appendChangeBlock(box, rec);
     box.appendChild(element("div", "inspector-rule"));
     box.appendChild(element("div", "detail-label", "Evidence location"));
-    const savedLine = rec.diagram?.status === "removed" ? "saved " : "";
+    const savedLine = itemRecord.saved || rec.diagram?.status === "removed" ? "saved " : "";
     const loc = [rec.path, rec.symbol, rec.line ? `${savedLine}L${rec.line}` : ""].filter(Boolean).join(" · ");
     box.appendChild(element("div", `doc-block${loc ? "" : " empty"}`, loc || "No source location"));
 
@@ -5030,7 +5087,7 @@
     }
     const focal = mode === "context" && record.id === view.system;
     const kindLabel = focal ? cfg.kinds.focal : cfg.kinds[record.kind] || asText(record.kind).toUpperCase();
-    drawEvidencePanel(root, { isNode, record, kindLabel, focal }, view.nodes, isPreview);
+    drawEvidencePanel(root, { isNode, record, kindLabel, focal, saved: Boolean(view.baseMode) }, view.nodes, isPreview);
   }
 
   function syncViewSelector(mode, views, emptyText) {
@@ -5105,10 +5162,19 @@
         kind = "title";
         text = `Title changed: ${view.titleBefore} → ${view.title}`;
       }
+    } else if (view?.baseMode && view.removed) {
+      kind = "removed";
+      text = DIAGRAM_BANNERS.removed;
     }
     banner.hidden = !text;
     banner.dataset.kind = kind;
     banner.textContent = text;
+  }
+
+  function renderBaseMissing(mode, view) {
+    const box = $(`${mode}-base-missing`);
+    box.hidden = !view?.missing;
+    box.querySelector("strong").textContent = view?.missing || "";
   }
 
   async function renderInterpretedMode(mode, forceFit = false) {
@@ -5120,6 +5186,7 @@
     const summary = $(`${mode}-summary`);
     const gen = ++st.renderGen;
     renderViewBanner(mode, view);
+    renderBaseMissing(mode, view);
 
     if (!view) {
       svg.replaceChildren();
@@ -5129,6 +5196,12 @@
       return;
     }
     empty.hidden = true;
+    if (view.missing) {
+      svg.replaceChildren();
+      summary.textContent = view.title;
+      renderInterpretedInspector(mode);
+      return;
+    }
 
     const sizes = new Map();
     const elkNodes = view.nodes.map((n) => {
@@ -5160,7 +5233,7 @@
         ? "RIGHT"
         : cfg.direction;
 
-    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}|${view.diagramMode ? "b" : "a"}`;
+    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}|${view.diagramMode ? "b" : view.baseMode ? "base" : "a"}`;
     let laidOut = elkCacheGet(layoutCacheKey);
     if (!laidOut) {
       laidOut = await runElkLayout({
@@ -5494,6 +5567,7 @@
       {
         isNode: false,
         record: { ...step, source: step.source, target: step.target },
+        saved: Boolean(sequence.baseMode),
       },
       null
     );
@@ -5546,6 +5620,7 @@
     svg.replaceChildren();
     stepList.replaceChildren();
     renderViewBanner("sequence", sequence);
+    renderBaseMissing("sequence", sequence);
 
     if (!sequence) {
       $("sequence-empty").hidden = false;
@@ -5554,6 +5629,12 @@
       return;
     }
     $("sequence-empty").hidden = true;
+    if (sequence.missing) {
+      $("sequence-summary").textContent = sequence.title;
+      renderSequenceDetail(null);
+      if (state.mode === "sequence") syncUrlHash();
+      return;
+    }
 
     const actors = [];
     for (const step of sequence.steps) {
@@ -6162,13 +6243,14 @@
   const DIAGRAM_VIEW_STATUS = { new: "New view", removed: "Removed view" };
 
   function changesViewQueue() {
-    const diagram = showDiagramDiff();
+    const version = shownVersion();
+    const diagram = version !== "current";
     const cards = (diagram ? state.model.changes.diagram.cards : state.model?.changes?.cards) || [];
     return cards.map((card) => ({
       key: card.key,
       label: card.title,
       sublabel: [VIEW_MODE_LABELS[card.mode], diagram ? DIAGRAM_VIEW_STATUS[card.status] : ""].filter(Boolean).join(" · "),
-      hash: card.hash,
+      hash: version === "base" ? viewItemHash(card.mode, card.name, null, "base") : card.hash,
     }));
   }
 
@@ -6192,7 +6274,7 @@
       element("span", "removed", `−${counts.removed}`)
     );
     const parts = [element("span", "changes-summary-base", state.payload.baseLabel), modules];
-    if (showDiagramDiff()) {
+    if (showDiagramHistory()) {
       const listed = model.modules.filter((entry) => state.changes.mergeTests || !entry.isTest);
       parts.push(
         element("span", "", `${plural(model.diagram.cards.length, "diagram")} changed since the base`),
@@ -6241,7 +6323,7 @@
   function renderChangesViews(model) {
     const box = $("changes-views");
     box.replaceChildren();
-    const diagram = showDiagramDiff();
+    const diagram = showDiagramHistory();
     if (!model.viewCount && !diagram) {
       const empty = element("p", "changes-note", "No interpreted views. Create them with ");
       empty.append(element("code", "", "codeviz init"), ".");
@@ -6585,9 +6667,9 @@
 
   function followFrameDiagramDiff() {
     const [rawMode, query = ""] = review.hash.replace(/^#/, "").split("?");
-    const diagram = new URLSearchParams(query).get("b") === "1";
-    if (rawMode === "changes" || !DIAGRAM_MODES.includes(rawMode) || diagram === showDiagramDiff()) return true;
-    state.diagramDiff = diagram;
+    const version = diagramVersionOf(query);
+    if (rawMode === "changes" || !DIAGRAM_MODES.includes(rawMode) || version === shownVersion()) return true;
+    state.diagramVersion = version;
     renderDiagramDiffState();
     const queue = changesViewQueue();
     const index = queue.findIndex((item) => item.key === state.changes.review);
@@ -6929,8 +7011,10 @@
     document.querySelectorAll(".mode-tab").forEach((tab) => {
       tab.addEventListener("click", () => setMode(tab.dataset.mode, true));
     });
-    for (const btn of document.querySelectorAll("[data-diagram-toggle]")) {
-      btn.addEventListener("click", () => setDiagramDiff(!showDiagramDiff()));
+    for (const btn of document.querySelectorAll("[data-diagram-version]")) {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.diagramVersion !== shownVersion()) setDiagramVersion(btn.dataset.diagramVersion);
+      });
     }
 
     document.addEventListener("keydown", (event) => {

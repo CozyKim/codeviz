@@ -161,6 +161,7 @@ h3, p { margin: 0; }
 }
 .seg-btn:last-child { border-right: 0; }
 .seg-btn[aria-pressed="true"] { background: var(--cyan-soft); color: var(--cyan); font-weight: 600; }
+.seg-btn[disabled] { opacity: .4; cursor: not-allowed; }
 
 .chip-btn {
   height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;

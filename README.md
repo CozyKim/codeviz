@@ -17,7 +17,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 - **No server, no install, no network.** Double-click the file and it opens in any modern browser, even offline.
 - **Easy to share.** Attach it to a pull request, an issue, a chat thread, or an email, or drop it on any static host.
 - **Same viewer as the live mode.** Search, zoom, drill-down, focus mode, and the evidence inspector all work in the exported file.
-- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs. It also carries each diagram's version at the base, so **Diagram vs base** works in the shared file.
+- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs. It also carries each diagram's version at the base, so **Diff** and **Base** work in the shared file.
 
 👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. The diagram screenshots on this page were taken from that file with all network access blocked.
 
@@ -106,9 +106,9 @@ The screenshot compares [psf/requests](https://github.com/psf/requests) `v2.34.2
 
 ### See how each diagram changed since the base
 
-The marks above show whether the code behind a diagram changed. **Diagram vs base** shows whether the diagram itself changed.
+The marks above show whether the code behind a diagram changed. The **Current**, **Diff**, and **Base** control shows whether the diagram itself changed.
 
-In a Git repository with at least one commit, every `--refresh` keeps a copy of the view that it saves in `.codeviz/history/`. You do nothing extra. With `--diff`, codeviz finds the version of each saved view at the `--base` revision and pairs its steps, nodes, and relationships with the current ones. Turn on **Diagram vs base** in the **BUSINESS VIEWS** header or in the toolbar of an agent-made diagram. Each diagram then draws both versions as one.
+In a Git repository with at least one commit, every `--refresh` keeps a copy of the view that it saves in `.codeviz/history/`. You do nothing extra. With `--diff`, codeviz finds the version of each saved view at the `--base` revision and pairs its steps, nodes, and relationships with the current ones. The control sits in the **BUSINESS VIEWS** header and in the toolbar of each agent-made diagram, and all copies share one setting. **Current** draws the diagram as it is now, with the code change marks. **Diff** draws both versions as one diagram with the marks below. **Base** draws the version at the base on its own, as it was saved, with no marks.
 
 - Cyan `+` marks an item that was added to the diagram.
 - Yellow `~` marks an item whose label, kind, description, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field. A changed label also shows on the canvas: the old label, struck through and faded, sits next to the new one.
@@ -116,11 +116,13 @@ In a Git repository with at least one commit, every `--refresh` keeps a copy of 
 - Violet `↕` marks a step that moved in the call order. A step that only shifted because another step was added or removed before it does not count as moved.
 - Unchanged items fade. An edit to evidence alone, such as a new path or symbol, marks nothing.
 
-While the toggle is on, it reads **Diagram vs base: on**, and a line under the toolbar names the base and says that code change marks are hidden. On the **Changes** tab, the line sits next to the toggle. The agent-made diagrams show these marks instead of the code marks. The inspector still shows the **This change** block, and the dependency graph keeps its code marks. The **Changes** tab shows a card for each diagram that changed, with its `+`, `~`, and `−` counts, and the tab dots follow diagram changes. The URL of the **Changes** tab and of each agent-made diagram keeps the toggle, so a link reopens it.
+In **Diff**, a line under the toolbar names the base and says that code change marks are hidden. On the **Changes** tab, the line sits next to the control. The agent-made diagrams show these marks instead of the code marks. The inspector still shows the **This change** block, and the dependency graph keeps its code marks. The **Changes** tab shows a card for each diagram that changed, with its `+`, `~`, and `−` counts, and the tab dots follow diagram changes. The URL of the **Changes** tab and of each agent-made diagram keeps the setting as `b=1` for **Diff** and `b=base` for **Base**, so a link reopens it.
+
+In **Base**, a line under the toolbar names the base. The inspector shows the saved fields, and its evidence line reads `saved L<n>`. It has no **This change** block, because that block describes the current code. A diagram that is gone now draws in **Base** with its removed banner. A diagram created after the base shows `This view did not exist at the base.` in place of the canvas, and a diagram with no saved version shows `No saved version at the base.` The **Changes** tab shows the same cards in **Base** as in **Diff**, and a card opens its diagram in **Base**.
 
 A diagram created after the base gets a banner that marks it as new, and all of its items are added. A diagram that existed at the base and is gone now joins its list as `<title> (removed)`, drawn as ghosts. A changed title shows in a banner.
 
-Some views have no version at the base, for example a view saved before codeviz kept history. Such a view draws as it is now, with a banner and no marks. When no view has a version at the base, the toggle is disabled and a note next to it says why.
+Some views have no version at the base, for example a view saved before codeviz kept history. Such a view draws as it is now, with a banner and no marks. When no view has a version at the base, the control is disabled and a note next to it says why.
 
 When copies were saved at the base commit with no uncommitted Python changes, the last of them is the base version. Suppose that you edit only a diagram while your tree matches the base commit, and you save it again. That copy then becomes the base version, so `--base` at that commit shows no change for the edit.
 

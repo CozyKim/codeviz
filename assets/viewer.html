@@ -60,7 +60,11 @@
           <section class="changes-section" aria-labelledby="changes-views-heading">
             <div class="changes-section-head">
               <h3 class="changes-heading" id="changes-views-heading">BUSINESS VIEWS</h3>
-              <button type="button" class="chip-btn" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+              <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+                <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+                <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+                <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+              </div>
               <span class="diagram-note" id="changes-diagram-note" hidden></span>
               <span class="diagram-note" data-diagram-mode-line hidden></span>
             </div>
@@ -175,7 +179,11 @@
           <label id="sequence-select-label" for="sequence-select">Flow</label>
           <select id="sequence-select" class="view-select" aria-label="Select execution sequence"></select>
           <span id="sequence-single-title" class="view-single-title" hidden></span>
-          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+          <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+            <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+            <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+            <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+          </div>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="sequence-summary">Waiting</span>
         </div>
@@ -185,6 +193,7 @@
           <div class="stage" id="sequence-stage">
             <div class="legend-panel" data-legend="sequence" aria-label="Legend" hidden></div>
             <svg id="sequence-svg" tabindex="0" role="application" aria-label="Execution sequence diagram"></svg>
+            <div id="sequence-base-missing" class="stage-empty" hidden><div class="empty-copy"><strong></strong></div></div>
             <div id="sequence-empty" class="stage-empty" hidden>
               <div class="empty-copy"><strong>No execution sequences yet.</strong><span>Create one with <code>--refresh sequence</code> to show it here.</span></div>
             </div>
@@ -206,7 +215,11 @@
           <label id="context-select-label" for="context-select">Diagram</label>
           <select id="context-select" class="view-select" aria-label="Select system context"></select>
           <span id="context-single-title" class="view-single-title" hidden></span>
-          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+          <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+            <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+            <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+            <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+          </div>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="context-summary">Waiting</span>
         </div>
@@ -216,6 +229,7 @@
           <div class="stage" id="context-stage">
             <div class="legend-panel" data-legend="context" aria-label="Legend" hidden></div>
             <svg id="context-svg" tabindex="0" role="application" aria-label="C4 system context diagram"></svg>
+            <div id="context-base-missing" class="stage-empty" hidden><div class="empty-copy"><strong></strong></div></div>
             <div id="context-empty" class="stage-empty" hidden>
               <div class="empty-copy"><strong>No system context diagrams yet.</strong><span>Create one with <code>--refresh context</code> to show it here.</span></div>
             </div>
@@ -234,7 +248,11 @@
           <label id="dataflow-select-label" for="dataflow-select">Diagram</label>
           <select id="dataflow-select" class="view-select" aria-label="Select data flow"></select>
           <span id="dataflow-single-title" class="view-single-title" hidden></span>
-          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+          <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+            <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+            <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+            <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+          </div>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="dataflow-summary">Waiting</span>
         </div>
@@ -244,6 +262,7 @@
           <div class="stage" id="dataflow-stage">
             <div class="legend-panel" data-legend="dataflow" aria-label="Legend" hidden></div>
             <svg id="dataflow-svg" tabindex="0" role="application" aria-label="Data flow diagram"></svg>
+            <div id="dataflow-base-missing" class="stage-empty" hidden><div class="empty-copy"><strong></strong></div></div>
             <div id="dataflow-empty" class="stage-empty" hidden>
               <div class="empty-copy"><strong>No data flow diagrams yet.</strong><span>Create one with <code>--refresh dataflow</code> to show it here.</span></div>
             </div>
@@ -262,7 +281,11 @@
           <label id="domain-select-label" for="domain-select">Diagram</label>
           <select id="domain-select" class="view-select" aria-label="Select domain model"></select>
           <span id="domain-single-title" class="view-single-title" hidden></span>
-          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+          <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+            <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+            <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+            <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+          </div>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="domain-summary">Waiting</span>
         </div>
@@ -272,6 +295,7 @@
           <div class="stage" id="domain-stage">
             <div class="legend-panel" data-legend="domain" aria-label="Legend" hidden></div>
             <svg id="domain-svg" tabindex="0" role="application" aria-label="Domain model diagram"></svg>
+            <div id="domain-base-missing" class="stage-empty" hidden><div class="empty-copy"><strong></strong></div></div>
             <div id="domain-empty" class="stage-empty" hidden>
               <div class="empty-copy"><strong>No domain models yet.</strong><span>Create one with <code>--refresh domain</code> to show it here.</span></div>
             </div>
@@ -290,7 +314,11 @@
           <label id="state-select-label" for="state-select">Diagram</label>
           <select id="state-select" class="view-select" aria-label="Select state machine"></select>
           <span id="state-single-title" class="view-single-title" hidden></span>
-          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+          <div class="segmented" role="group" aria-label="Diagram version" data-diagram-toggle hidden>
+            <button type="button" class="seg-btn" data-diagram-version="current" aria-pressed="true">Current</button>
+            <button type="button" class="seg-btn" data-diagram-version="diff" aria-pressed="false">Diff</button>
+            <button type="button" class="seg-btn" data-diagram-version="base" aria-pressed="false">Base</button>
+          </div>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="state-summary">Waiting</span>
         </div>
@@ -300,6 +328,7 @@
           <div class="stage" id="state-stage">
             <div class="legend-panel" data-legend="state" aria-label="Legend" hidden></div>
             <svg id="state-svg" tabindex="0" role="application" aria-label="State machine diagram"></svg>
+            <div id="state-base-missing" class="stage-empty" hidden><div class="empty-copy"><strong></strong></div></div>
             <div id="state-empty" class="stage-empty" hidden>
               <div class="empty-copy"><strong>No state machines yet.</strong><span>Create one with <code>--refresh state</code> to show it here.</span></div>
             </div>
