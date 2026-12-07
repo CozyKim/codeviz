@@ -1507,6 +1507,11 @@
     return mark.module ? `${glyph} mod` : glyph;
   }
 
+  function markTag(view, item) {
+    const mark = markOf(view, item);
+    return mark ? markGlyph(mark, item) : "";
+  }
+
   function legendLabel(row, screen) {
     return row.legend[screen] ?? (INTERPRETED_MODES.includes(screen) ? row.legend.view : undefined);
   }
@@ -2625,6 +2630,88 @@
     return { d, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, minX, minY, maxX, maxY };
   }
 
+  function findEdgeTagAnchor(sections, offsetX, offsetY, lblRect, tagsW) {
+    if (!sections || !sections.length) return null;
+    const segs = [];
+    for (let si = 0; si < sections.length; si++) {
+      const s = sections[si];
+      const pts = [s.startPoint, ...(s.bendPoints || []), s.endPoint].map((p) => ({
+        x: p.x + offsetX,
+        y: p.y + offsetY,
+      }));
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5) continue;
+        segs.push({
+          a,
+          b,
+          isHoriz: Math.abs(a.y - b.y) < 1,
+          isVert: Math.abs(a.x - b.x) < 1,
+          isEnd: si === sections.length - 1 && i === pts.length - 2,
+        });
+      }
+    }
+    if (!segs.length) return null;
+    if (!lblRect) {
+      let best = segs[0];
+      let bestLen = -1;
+      for (const seg of segs) {
+        const len = Math.hypot(seg.b.x - seg.a.x, seg.b.y - seg.a.y);
+        if (len > bestLen) {
+          bestLen = len;
+          best = seg;
+        }
+      }
+      return { left: (best.a.x + best.b.x) / 2 - tagsW / 2, y: (best.a.y + best.b.y) / 2 - TAG_HEIGHT / 2 };
+    }
+    const cx = lblRect.x + lblRect.width / 2;
+    const cy = lblRect.y + lblRect.height / 2;
+    let best = segs[0];
+    let bestDist2 = Infinity;
+    let bestPt = { x: cx, y: cy };
+    for (const seg of segs) {
+      const dx = seg.b.x - seg.a.x;
+      const dy = seg.b.y - seg.a.y;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 > 0 ? Math.max(0, Math.min(1, ((cx - seg.a.x) * dx + (cy - seg.a.y) * dy) / len2)) : 0;
+      const px = seg.a.x + t * dx;
+      const py = seg.a.y + t * dy;
+      const d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+      if (d2 < bestDist2) {
+        bestDist2 = d2;
+        best = seg;
+        bestPt = { x: px, y: py };
+      }
+    }
+    const { a, b } = best;
+    if (best.isHoriz) {
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      const lo = minX + (b.x >= a.x ? 6 : best.isEnd ? 14 : 6);
+      const hi = maxX - (b.x >= a.x ? (best.isEnd ? 14 : 6) : 6);
+      const x = hi - lo >= tagsW ? Math.max(lo + tagsW / 2, Math.min(hi - tagsW / 2, cx)) : (lo + hi) / 2;
+      return { left: x - tagsW / 2, y: a.y - TAG_HEIGHT / 2 };
+    }
+    if (best.isVert) {
+      const minY = Math.min(a.y, b.y);
+      const maxY = Math.max(a.y, b.y);
+      const topBound = minY + (b.y >= a.y ? 6 : best.isEnd ? 14 : 6);
+      const botBound = maxY - (b.y >= a.y ? (best.isEnd ? 14 : 6) : 6);
+      if (topBound <= lblRect.y - TAG_HEIGHT - 4) {
+        return { left: a.x - tagsW / 2, y: lblRect.y - TAG_HEIGHT - 4 };
+      }
+      if (lblRect.y + lblRect.height + 4 + TAG_HEIGHT <= botBound) {
+        return { left: a.x - tagsW / 2, y: lblRect.y + lblRect.height + 4 };
+      }
+      return {
+        left: cx >= a.x ? a.x - 4 - tagsW : a.x + 4,
+        y: cy - TAG_HEIGHT / 2,
+      };
+    }
+    return { left: bestPt.x - tagsW / 2, y: bestPt.y - TAG_HEIGHT / 2 };
+  }
+
   const ARROWS = {
     normal: ["#6b899c", "solid"],
     added: ["#63d8d3", "solid"],
@@ -2678,11 +2765,17 @@
     line.setAttribute("marker-end", `url(#${prefix}-arrow-${active && base === "normal" ? "select" : base})`);
   }
 
+  const TAG_HEIGHT = 15;
+
+  function tagWidth(text) {
+    return Math.round(estimateTextWidth(text, 5.6) + 10);
+  }
+
   function appendTag(parent, x, y, text, cls = "", anchor = "start") {
-    const width = Math.round(estimateTextWidth(text, 5.6) + 10);
+    const width = tagWidth(text);
     const left = anchor === "end" ? x - width : anchor === "middle" ? x - width / 2 : x;
     const tag = svgElement("g", { class: `mk-tag ${cls}`.trim(), transform: `translate(${left}, ${y})` });
-    tag.appendChild(svgElement("rect", { width, height: "15", rx: "7.5" }));
+    tag.appendChild(svgElement("rect", { width, height: String(TAG_HEIGHT), rx: String(TAG_HEIGHT / 2) }));
     svgText(tag, width / 2, 10.8, text, "", { "text-anchor": "middle" });
     parent.appendChild(tag);
     return width;
@@ -5464,6 +5557,10 @@
       const widest = Math.max(56, ...[...oldLines, ...lines].map((l) => estimateTextWidth(l, 6.4)));
       const labelW = Math.min(260, Math.max(76, widest + 18));
       const labelH = (oldLines.length + lines.length) * 14 + 10;
+      const glyph = markTag(view, r);
+      const markW = glyph ? tagWidth(glyph) : 0;
+      const staleW = r.stale ? tagWidth(MARKS.stale.short) : 0;
+      const tagsW = markW + staleW + (markW && staleW ? 4 : 0);
       return {
         id: r.id,
         sources: [r.source],
@@ -5473,9 +5570,11 @@
         _lines: lines,
         _labelW: labelW,
         _labelH: labelH,
+        _tagsW: tagsW,
       };
     });
 
+    const hasEdgeTags = elkEdges.some((e) => e._tagsW > 0);
     const layoutDirection =
       mode === "state" && view.nodes.length >= 3 && view.relationships.length <= view.nodes.length * 2
         ? "RIGHT"
@@ -5490,9 +5589,10 @@
           "elk.algorithm": "layered",
           "elk.direction": layoutDirection,
           "elk.edgeRouting": "ORTHOGONAL",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "88",
+          "elk.layered.spacing.nodeNodeBetweenLayers": hasEdgeTags ? "104" : "88",
           "elk.spacing.nodeNode": "42",
           "elk.layered.spacing.edgeNodeBetweenLayers": "36",
+          ...(hasEdgeTags ? { "elk.spacing.edgeLabel": "12", "elk.spacing.edgeEdge": "20" } : {}),
           "elk.edgeLabels.placement": "CENTER",
           "elk.separateConnectedComponents": "true",
         },
@@ -5503,6 +5603,7 @@
       elkCacheSet(layoutCacheKey, laidOut);
     }
 
+    const nodeById = new Map(view.nodes.map((n) => [n.id, n]));
     const posById = new Map();
     let minX = 0,
       minY = 0,
@@ -5510,8 +5611,14 @@
       maxY = laidOut.height || 400;
     for (const child of laidOut.children || []) {
       posById.set(child.id, { x: child.x, y: child.y, width: child.width, height: child.height });
+      const node = nodeById.get(child.id);
+      const hasCapsuleTag =
+        mode === "state" &&
+        node &&
+        (node.kind === "initial" || node.kind === "final") &&
+        (markTag(view, node) || node.stale);
       minX = Math.min(minX, child.x);
-      minY = Math.min(minY, child.y);
+      minY = Math.min(minY, child.y - (hasCapsuleTag ? TAG_HEIGHT + 5 : 0));
       maxX = Math.max(maxX, child.x + child.width);
       maxY = Math.max(maxY, child.y + child.height);
     }
@@ -5578,9 +5685,11 @@
       g.appendChild(line);
 
       const lbl = (edge.labels || [])[0];
+      let lblRect = null;
       if (lbl) {
         const lx = lbl.x + offsetX;
         const ly = lbl.y + offsetY;
+        lblRect = { x: lx, y: ly, width: lbl.width, height: lbl.height };
         g.appendChild(
           svgElement("rect", {
             class: "i-edge-label-box",
@@ -5597,9 +5706,15 @@
             "text-anchor": "middle",
           });
         });
-        const glyph = mark && markGlyph(mark, rel);
-        if (glyph) appendTag(g, lx + 6, ly - 8, glyph);
-        if (rel.stale) appendTag(g, lx + lbl.width - 6, ly - 8, MARKS.stale.short, MARKS.stale.tag, "end");
+      }
+      const glyph = mark ? markGlyph(mark, rel) : "";
+      if (glyph || rel.stale) {
+        const anchor = findEdgeTagAnchor(edge.sections, offsetX, offsetY, lblRect, spec._tagsW);
+        if (anchor) {
+          let tagX = anchor.left;
+          if (glyph) tagX += appendTag(g, tagX, anchor.y, glyph) + 4;
+          if (rel.stale) appendTag(g, tagX, anchor.y, MARKS.stale.short, MARKS.stale.tag);
+        }
       }
 
       const sec = (edge.sections || [])[0];
@@ -5635,6 +5750,7 @@
         (st.hover?.type === "node" && st.hover.key === node.id);
 
       const mark = markOf(view, node);
+      const glyph = mark ? markGlyph(mark, node) : "";
       const g = svgElement("g", {
         class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""} ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
         transform: `translate(${pos.x + offsetX}, ${pos.y + offsetY})`,
@@ -5668,6 +5784,15 @@
         const old = oldLabel(node);
         if (old) svgText(g, 36, 32, truncate(old, 14), "i-node-title diagram-old-label");
         svgText(g, 36, old ? 47 : 32, truncate(node.label, 14), "i-node-title");
+        const tagY = -(TAG_HEIGHT + 5);
+        if (glyph && node.stale) {
+          appendTag(g, 10, tagY, glyph);
+          appendTag(g, pos.width - 10, tagY, MARKS.stale.glyph, MARKS.stale.tag, "end");
+        } else if (glyph) {
+          appendTag(g, pos.width / 2, tagY, glyph, "", "middle");
+        } else if (node.stale) {
+          appendTag(g, pos.width / 2, tagY, MARKS.stale.glyph, MARKS.stale.tag, "middle");
+        }
       } else {
         g.appendChild(
           svgElement("rect", {
@@ -5696,7 +5821,9 @@
             : cfg.kinds[node.kind] || node.kind;
         svgText(g, textX, 20, kindLabel, "i-node-kind");
 
-        if (node.stale) appendTag(g, pos.width - 10, 8, MARKS.stale.glyph, MARKS.stale.tag, "end");
+        let tagRight = pos.width - 10;
+        if (node.stale) tagRight -= appendTag(g, tagRight, 8, MARKS.stale.glyph, MARKS.stale.tag, "end") + 4;
+        if (glyph) appendTag(g, tagRight, 8, glyph, "", "end");
 
         const oldLines = wrapLines(oldLabel(node), 25, 2);
         const titleLines = [...oldLines, ...wrapLines(node.label, 25, 2)];
@@ -5721,8 +5848,6 @@
           descLines.forEach((line, idx) => svgText(g, 14, bodyTop + 10 + idx * 14, line, "i-node-desc"));
         }
       }
-      const glyph = mark && markGlyph(mark, node);
-      if (glyph) appendTag(g, 10, -8, glyph);
       nodeLayer.appendChild(g);
     }
 
@@ -5898,7 +6023,14 @@
       const j = actorIndex.get(step.target);
       if (i !== j) {
         const span = Math.abs(i - j);
-        const needed = estimateTextWidth(`${idx + 1}. ${[oldLabel(step), step.label].filter(Boolean).join(" ")}`, 6.8) + 48;
+        const glyph = markTag(sequence, step);
+        const number = stepNumber(step, idx);
+        const old = oldLabel(step);
+        const text = [glyph, number && `${number}.`, old && truncate(old, 38), truncate(step.label, 38)]
+          .filter(Boolean)
+          .join(" ");
+        const suffix = step.stale ? ` ${MARKS.stale.glyph}` : "";
+        const needed = estimateTextWidth(`${text}${suffix}`, 6.8) + 48;
         const perGap = needed / span;
         for (let k = Math.min(i, j); k < Math.max(i, j); k++) {
           gapWidths[k] = Math.max(gapWidths[k], perGap);
