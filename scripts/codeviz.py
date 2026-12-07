@@ -36,7 +36,7 @@ _NETWORK_NODE_KINDS = {
     "state": frozenset({"state", "initial", "final"}),
 }
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_SCAN_CACHE_VERSION = 2
+_SCAN_CACHE_VERSION = 3
 
 
 def encode(value):

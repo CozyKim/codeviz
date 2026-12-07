@@ -37,7 +37,9 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 
 Packages start collapsed on large projects, with weighted aggregate edges. Expand a package in place, drill into it, hide tests or `TYPE_CHECKING` imports, show only import cycles, or focus on one module's dependencies and dependents.
 
-Click an edge to list the imports behind it. Click a module path there to jump to that module in the graph. Click an imported class or function to read its source in a popup. A name that a package re-exports opens where it is defined.
+An import of a name that a package re-exports points straight at the module that defines the name. The modules that use a module therefore sit one hop from it, even when they import through `__init__.py` files.
+
+Click an edge to list the imports behind it and the `__init__.py` files that each re-exported name came through. Click a module path there to jump to that module in the graph. Click an imported class or function to read its source in a popup.
 
 ### Size treemap
 

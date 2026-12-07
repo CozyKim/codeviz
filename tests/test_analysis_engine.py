@@ -424,5 +424,221 @@ def Helper():
             self.assertIn("ignored_pkg/secret.py", g2["nodes"])
 
 
+def analyzed_edges(files):
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for relpath, text in files.items():
+            path = root / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return ae.analyze(root)["edges"]
+
+
+def import_edge(source, target, imports, line=1, type_only=False, reexports=None):
+    edge = {"source": source, "target": target, "line": line, "typeOnly": type_only, "imports": imports}
+    if reexports:
+        edge["reexports"] = reexports
+    return edge
+
+
+class ReexportResolutionTests(unittest.TestCase):
+    def test_name_a_package_reexports_points_at_its_defining_module(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .models import Order\n",
+                "pkg/models.py": "class Order:\n    pass\n",
+                "app.py": "from pkg import Order\n",
+            }
+        )
+        self.assertEqual(
+            edges["app.py|pkg/models.py"],
+            import_edge("app.py", "pkg/models.py", ["Order"], reexports={"Order": ["pkg/__init__.py"]}),
+        )
+        self.assertNotIn("app.py|pkg/__init__.py", edges)
+        self.assertEqual(
+            edges["pkg/__init__.py|pkg/models.py"], import_edge("pkg/__init__.py", "pkg/models.py", ["Order"])
+        )
+
+    def test_nested_init_files_up_to_the_top_package_are_followed(self):
+        edges = analyzed_edges(
+            {
+                "src/shop/__init__.py": "from .payments import refund_order\n",
+                "src/shop/payments/__init__.py": "from .refund import refund_order\n",
+                "src/shop/payments/refund.py": "def refund_order():\n    pass\n",
+                "src/shop/api/routes.py": "import json\nfrom shop import refund_order\n",
+            }
+        )
+        chain = ["src/shop/__init__.py", "src/shop/payments/__init__.py"]
+        self.assertEqual(
+            edges["src/shop/api/routes.py|src/shop/payments/refund.py"],
+            import_edge(
+                "src/shop/api/routes.py",
+                "src/shop/payments/refund.py",
+                ["refund_order"],
+                line=2,
+                reexports={"refund_order": chain},
+            ),
+        )
+        self.assertEqual(
+            sorted(key for key in edges if key.startswith("src/shop/api/routes.py|")),
+            ["src/shop/api/routes.py|src/shop/payments/refund.py"],
+        )
+        self.assertIn("src/shop/__init__.py|src/shop/payments/__init__.py", edges)
+
+    def test_star_import_of_a_package_reaches_every_module_it_reexports(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .alpha import *\nfrom .beta import Beta\n",
+                "pkg/alpha.py": "def alpha():\n    pass\n",
+                "pkg/beta.py": "class Beta:\n    pass\n\n\nclass Hidden:\n    pass\n",
+                "app.py": "from pkg import *\n",
+            }
+        )
+        through = ["pkg/__init__.py"]
+        self.assertEqual(
+            edges["app.py|pkg/alpha.py"], import_edge("app.py", "pkg/alpha.py", ["*"], reexports={"*": through})
+        )
+        self.assertEqual(
+            edges["app.py|pkg/beta.py"], import_edge("app.py", "pkg/beta.py", ["Beta"], reexports={"Beta": through})
+        )
+        self.assertEqual(edges["app.py|pkg/__init__.py"], import_edge("app.py", "pkg/__init__.py", ["*"]))
+
+    def test_name_from_one_of_several_star_reexports_finds_the_module_that_defines_it(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .alpha import *\nfrom .beta import *\n",
+                "pkg/alpha.py": "def first():\n    pass\n",
+                "pkg/beta.py": "def second():\n    pass\n",
+                "app.py": "from pkg import second\n",
+            }
+        )
+        self.assertEqual(
+            edges["app.py|pkg/beta.py"],
+            import_edge("app.py", "pkg/beta.py", ["second"], reexports={"second": ["pkg/__init__.py"]}),
+        )
+        self.assertEqual([key for key in edges if key.startswith("app.py|")], ["app.py|pkg/beta.py"])
+
+    def test_names_the_init_defines_or_takes_from_outside_stay_on_the_init(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": (
+                    "from json import dumps\nfrom .models import Order\n\nVERSION = '1'\n\n\n"
+                    "def helper():\n    pass\n"
+                ),
+                "pkg/models.py": "class Order:\n    pass\n",
+                "app.py": "from pkg import Order, VERSION, dumps, helper\n",
+            }
+        )
+        self.assertEqual(
+            edges["app.py|pkg/__init__.py"],
+            import_edge("app.py", "pkg/__init__.py", ["VERSION", "dumps", "helper"]),
+        )
+        self.assertEqual(edges["app.py|pkg/models.py"]["imports"], ["Order"])
+
+    def test_name_renamed_inside_the_init_stays_on_the_init(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .models import Order as PurchaseOrder\nfrom .models import Item as Item\n",
+                "pkg/models.py": "class Order:\n    pass\n\n\nclass Item:\n    pass\n",
+                "app.py": "from pkg import PurchaseOrder\nfrom pkg import Item\n",
+            }
+        )
+        self.assertEqual(
+            edges["app.py|pkg/__init__.py"], import_edge("app.py", "pkg/__init__.py", ["PurchaseOrder"])
+        )
+        self.assertEqual(
+            edges["app.py|pkg/models.py"],
+            import_edge("app.py", "pkg/models.py", ["Item"], line=2, reexports={"Item": ["pkg/__init__.py"]}),
+        )
+
+    def test_package_import_keeps_its_edge_to_the_init(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .models import Order\n",
+                "pkg/models.py": "class Order:\n    pass\n",
+                "app.py": "import pkg\nfrom pkg import Order\n",
+            }
+        )
+        self.assertEqual(edges["app.py|pkg/__init__.py"], import_edge("app.py", "pkg/__init__.py", []))
+        self.assertEqual(edges["app.py|pkg/models.py"]["line"], 2)
+
+    def test_submodule_import_adds_no_edge_to_the_package_init(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "",
+                "pkg/models.py": "class Order:\n    pass\n",
+                "pkg/inner/__init__.py": "from pkg import models\n",
+                "app.py": "from pkg import models\n",
+            }
+        )
+        self.assertEqual(edges["app.py|pkg/models.py"], import_edge("app.py", "pkg/models.py", []))
+        self.assertNotIn("app.py|pkg/__init__.py", edges)
+        self.assertIn("pkg/inner/__init__.py|pkg/__init__.py", edges)
+
+    def test_reexported_submodule_becomes_an_import_of_that_module(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .impl import helpers\n",
+                "pkg/impl/__init__.py": "",
+                "pkg/impl/helpers.py": "def assist():\n    pass\n",
+                "app.py": "from pkg import helpers\n",
+            }
+        )
+        self.assertEqual([key for key in edges if key.startswith("app.py|")], ["app.py|pkg/impl/helpers.py"])
+        self.assertEqual(edges["app.py|pkg/impl/helpers.py"]["imports"], [])
+
+    def test_reexported_name_merges_with_a_direct_import_of_the_same_module(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .models import Item, Order\n",
+                "pkg/models.py": "class Item:\n    pass\n\n\nclass Order:\n    pass\n",
+                "app.py": "from pkg.models import Item\n\nfrom pkg import Item, Order\n",
+            }
+        )
+        self.assertEqual(
+            edges["app.py|pkg/models.py"],
+            import_edge("app.py", "pkg/models.py", ["Item", "Order"], reexports={"Order": ["pkg/__init__.py"]}),
+        )
+        self.assertNotIn("app.py|pkg/__init__.py", edges)
+
+    def test_type_only_flag_follows_the_imports_that_reach_the_module(self):
+        type_checking = "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from pkg import Order\n"
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .models import Order\n",
+                "pkg/models.py": "class Order:\n    pass\n\n\nclass Item:\n    pass\n",
+                "hints.py": type_checking,
+                "mixed.py": f"from pkg.models import Item\n{type_checking}",
+            }
+        )
+        self.assertTrue(edges["hints.py|pkg/models.py"]["typeOnly"])
+        self.assertEqual(edges["hints.py|pkg/models.py"]["line"], 4)
+        self.assertFalse(edges["mixed.py|pkg/models.py"]["typeOnly"])
+        self.assertEqual(edges["mixed.py|pkg/models.py"]["imports"], ["Item", "Order"])
+
+    def test_init_import_cycle_terminates(self):
+        edges = analyzed_edges(
+            {
+                "pkg/__init__.py": "from .inner import *\nfrom .sub import *\n",
+                "pkg/inner/__init__.py": "from pkg import *\nfrom .impl import Foo\n",
+                "pkg/inner/impl.py": "class Foo:\n    pass\n",
+                "pkg/sub.py": "def sub_helper():\n    pass\n",
+                "app.py": "from pkg import Foo, Missing\n",
+                "star.py": "from pkg import *\n",
+            }
+        )
+        chain = ["pkg/__init__.py", "pkg/inner/__init__.py"]
+        self.assertEqual(
+            edges["app.py|pkg/inner/impl.py"],
+            import_edge("app.py", "pkg/inner/impl.py", ["Foo"], reexports={"Foo": chain}),
+        )
+        self.assertEqual(edges["app.py|pkg/__init__.py"]["imports"], ["Missing"])
+        self.assertEqual(
+            sorted(key for key in edges if key.startswith("star.py|")),
+            ["star.py|pkg/__init__.py", "star.py|pkg/inner/impl.py", "star.py|pkg/sub.py"],
+        )
+        self.assertEqual(edges["star.py|pkg/inner/impl.py"]["reexports"], {"Foo": chain})
+
+
 if __name__ == "__main__":
     unittest.main()

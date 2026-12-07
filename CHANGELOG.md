@@ -14,7 +14,9 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 
 ### Changed
 
-- The `1-hop (through __init__)` focus depth in the dependency graph follows nested `__init__.py` re-exports to the end, a root `__init__.py` included. Before, it expanded only once from the package `__init__.py` files one hop away, and never from a root `__init__.py`.
+- The dependency graph draws an import of a name that a package re-exports straight to the module that defines the name. The edge lists the `__init__.py` files that the name came through in a new `reexports` field, and the edge inspector shows them. `from pkg import sub` no longer adds an edge to `pkg/__init__.py`. A module's 1-hop focus and its review popup therefore show the modules that use its names, instead of everything that each `__init__.py` imports. The `1-hop (through __init__)` focus depth is gone, and a link with `fh=reexport` opens at 1-hop.
+- A changed `__init__.py` on the import path of an indirect impact now reaches that view indirectly, instead of showing **Unreached**. A change to `pkg/__init__.py` no longer reaches a module that only imports `from pkg import sub`.
+- In the module inspector's dependency list, the `re-export` tag marks a dependency whose names came through package re-exports, instead of every dependency on an `__init__.py`.
 
 ### Fixed
 

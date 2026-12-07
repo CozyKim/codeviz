@@ -18,8 +18,11 @@ def module(file_hash, symbols=None):
 def unparsed(file_hash):
     return {"hash": file_hash, "symbols": {}, "parseError": "m.py:9: invalid syntax"}
 
-def edge(source, target, names=(), type_only=False):
-    return {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
+def edge(source, target, names=(), type_only=False, reexports=None):
+    result = {"source": source, "target": target, "imports": list(names), "typeOnly": type_only}
+    if reexports:
+        result["reexports"] = reexports
+    return result
 
 
 def graph(nodes, edges=()):
@@ -135,50 +138,34 @@ class EvidenceImpactsTests(unittest.TestCase):
         )
         self.assertEqual(index.evidence_impacts("m.py"), [])
 
-    def test_names_pass_through_nested_init_files(self):
-        same = {
-            "m.py": module("m"),
-            "shop/__init__.py": module("s"),
-            "shop/payments/__init__.py": module("p"),
-        }
+    def test_reexported_name_takes_its_chain_as_through(self):
+        chain = ["shop/__init__.py", "shop/payments/__init__.py"]
+        same = {"m.py": module("m"), chain[0]: module("s"), chain[1]: module("p")}
         index = change_index(
             {**same, "shop/payments/refund.py": module("1", {"refund_order": "x"})},
             {**same, "shop/payments/refund.py": module("2", {"refund_order": "x2"})},
             [
-                edge("m.py", "shop/__init__.py", ["refund_order"]),
-                edge("shop/__init__.py", "shop/payments/__init__.py", ["refund_order"]),
-                edge("shop/payments/__init__.py", "shop/payments/refund.py", ["refund_order"]),
+                edge("m.py", "shop/payments/refund.py", ["refund_order"], reexports={"refund_order": chain}),
+                edge(chain[0], chain[1], ["refund_order"]),
+                edge(chain[1], "shop/payments/refund.py", ["refund_order"]),
             ],
         )
         self.assertEqual(
-            index.evidence_impacts("m.py"),
-            [
-                impact(
-                    "shop/payments/refund.py",
-                    ["refund_order"],
-                    through=["shop/__init__.py", "shop/payments/__init__.py"],
-                )
-            ],
+            index.evidence_impacts("m.py"), [impact("shop/payments/refund.py", ["refund_order"], through=chain)]
         )
 
-    def test_root_init_file_passes_names_through(self):
-        same = {"m.py": module("m"), "__init__.py": module("i")}
-        index = change_index(
-            {**same, "sub.py": module("1", {"Foo": "x"})},
-            {**same, "sub.py": module("2", {"Foo": "x2"})},
-            [edge("m.py", "__init__.py", ["Foo"]), edge("__init__.py", "sub.py", ["Foo"])],
-        )
-        self.assertEqual(
-            index.evidence_impacts("m.py"), [impact("sub.py", ["Foo"], through=["__init__.py"])]
-        )
-
-    def test_init_chain_stops_at_an_unchanged_sibling(self):
+    def test_reexported_unchanged_symbol_of_a_changed_module_is_not_an_impact(self):
         same = {"admin.py": module("a"), "orders/__init__.py": module("o")}
         index = change_index(
             {**same, "orders/service.py": module("1", {"cancel_order": "c", "place_order": "p"})},
             {**same, "orders/service.py": module("2", {"cancel_order": "c", "place_order": "p2"})},
             [
-                edge("admin.py", "orders/__init__.py", ["cancel_order"]),
+                edge(
+                    "admin.py",
+                    "orders/service.py",
+                    ["cancel_order"],
+                    reexports={"cancel_order": ["orders/__init__.py"]},
+                ),
                 edge("orders/__init__.py", "orders/service.py", ["cancel_order", "place_order"]),
             ],
         )
@@ -230,31 +217,29 @@ class EvidenceImpactsTests(unittest.TestCase):
         )
         self.assertEqual(index.evidence_impacts("m.py"), [impact("d.py", ["foo"])])
 
-    def test_from_package_import_submodule_does_not_spread_to_siblings(self):
+    def test_submodule_import_does_not_spread_to_siblings(self):
         same = {"m.py": module("m"), "pkg/__init__.py": module("i"), "pkg/sub.py": module("s")}
         index = change_index(
             {**same, "pkg/other.py": module("1", {"X": "x"})},
             {**same, "pkg/other.py": module("2", {"X": "x2"})},
-            [
-                edge("m.py", "pkg/__init__.py"),
-                edge("m.py", "pkg/sub.py"),
-                edge("pkg/__init__.py", "pkg/other.py", ["X"]),
-            ],
+            [edge("m.py", "pkg/sub.py"), edge("pkg/__init__.py", "pkg/other.py", ["X"])],
         )
         self.assertEqual(index.evidence_impacts("m.py"), [])
 
-    def test_changed_package_init_is_reached_even_with_a_submodule_import(self):
-        same = {"m.py": module("m"), "pkg/sub.py": module("s")}
+    def test_package_import_reaches_a_changed_init_and_what_it_reexports(self):
+        same = {"m.py": module("m")}
         index = change_index(
             {**same, "pkg/__init__.py": module("1"), "pkg/other.py": module("1", {"X": "x"})},
             {**same, "pkg/__init__.py": module("2"), "pkg/other.py": module("2", {"X": "x2"})},
+            [edge("m.py", "pkg/__init__.py"), edge("pkg/__init__.py", "pkg/other.py", ["X"])],
+        )
+        self.assertEqual(
+            index.evidence_impacts("m.py"),
             [
-                edge("m.py", "pkg/__init__.py"),
-                edge("m.py", "pkg/sub.py"),
-                edge("pkg/__init__.py", "pkg/other.py", ["X"]),
+                impact("pkg/__init__.py", scope="module"),
+                impact("pkg/other.py", scope="module", through=["pkg/__init__.py"]),
             ],
         )
-        self.assertEqual(index.evidence_impacts("m.py"), [impact("pkg/__init__.py", scope="module")])
 
     def test_plain_package_import_spreads_at_module_scope(self):
         same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
@@ -268,16 +253,13 @@ class EvidenceImpactsTests(unittest.TestCase):
             [impact("pkg/other.py", scope="module", through=["pkg/__init__.py"])],
         )
 
-    def test_reexported_submodule_name_spreads_at_module_scope(self):
+    def test_reexported_submodule_spreads_at_module_scope(self):
         same = {"m.py": module("m"), "pkg/__init__.py": module("i")}
         edges = [edge("pkg/__init__.py", "pkg/impl/helpers.py")]
         base = {**same, "pkg/impl/helpers.py": module("1", {"f": "x"})}
         current = {**same, "pkg/impl/helpers.py": module("2", {"f": "x2"})}
-        index = change_index(base, current, [edge("m.py", "pkg/__init__.py", ["helpers"]), *edges])
-        self.assertEqual(
-            index.evidence_impacts("m.py"),
-            [impact("pkg/impl/helpers.py", scope="module", through=["pkg/__init__.py"])],
-        )
+        index = change_index(base, current, [edge("m.py", "pkg/impl/helpers.py"), *edges])
+        self.assertEqual(index.evidence_impacts("m.py"), [impact("pkg/impl/helpers.py", scope="module")])
         index = change_index(base, current, [edge("m.py", "pkg/__init__.py", ["other"]), *edges])
         self.assertEqual(index.evidence_impacts("m.py"), [])
 
@@ -299,19 +281,20 @@ class EvidenceImpactsTests(unittest.TestCase):
         )
         self.assertEqual(index.evidence_impacts("m.py"), [])
 
-    def test_reexported_name_of_a_changed_init_is_not_a_constant(self):
+    def test_reexported_name_whose_chain_has_a_changed_init_is_not_a_constant(self):
         same = {"m.py": module("m"), "pkg/sub.py": module("s", {"Foo": "x"})}
-        edges = [edge("pkg/__init__.py", "pkg/sub.py", ["Foo"])]
+        edges = [
+            edge("m.py", "pkg/sub.py", ["Foo"], reexports={"Foo": ["pkg/__init__.py"]}),
+            edge("pkg/__init__.py", "pkg/sub.py", ["Foo"]),
+        ]
         index = change_index(
-            {**same, "pkg/__init__.py": module("1")},
-            {**same, "pkg/__init__.py": module("2")},
-            [edge("m.py", "pkg/__init__.py", ["Foo"]), *edges],
+            {**same, "pkg/__init__.py": module("1")}, {**same, "pkg/__init__.py": module("2")}, edges
         )
         self.assertEqual(index.evidence_impacts("m.py"), [])
         index = change_index(
             {**same, "pkg/__init__.py": module("1")},
             {**same, "pkg/__init__.py": module("2")},
-            [edge("m.py", "pkg/__init__.py", ["Foo", "VERSION"]), *edges],
+            [edge("m.py", "pkg/__init__.py", ["VERSION"]), *edges],
         )
         self.assertEqual(index.evidence_impacts("m.py"), [impact("pkg/__init__.py", scope="module")])
 
@@ -326,17 +309,16 @@ class EvidenceImpactsTests(unittest.TestCase):
             {**same, "pkg/inner/impl.py": module("1", {"Foo": "x"})},
             {**same, "pkg/inner/impl.py": module("2", {"Foo": "x2"})},
             [
-                edge("m.py", "pkg/__init__.py", ["Foo"]),
+                edge("m.py", "pkg/__init__.py"),
                 edge("pkg/__init__.py", "pkg/inner/__init__.py", ["*"]),
                 edge("pkg/__init__.py", "pkg/sub.py", ["*"]),
                 edge("pkg/inner/__init__.py", "pkg/__init__.py", ["*"]),
                 edge("pkg/inner/__init__.py", "pkg/inner/impl.py", ["Foo"]),
-                edge("pkg/sub.py", "pkg/__init__.py", ["Foo"]),
             ],
         )
         self.assertEqual(
             index.evidence_impacts("m.py"),
-            [impact("pkg/inner/impl.py", ["Foo"], through=["pkg/__init__.py", "pkg/inner/__init__.py"])],
+            [impact("pkg/inner/impl.py", scope="module", through=["pkg/__init__.py", "pkg/inner/__init__.py"])],
         )
 
     def test_path_only_init_evidence_reaches_its_reexported_change(self):
@@ -349,15 +331,29 @@ class EvidenceImpactsTests(unittest.TestCase):
         self.assertIsNone(index.evidence_change("pkg/__init__.py", ""))
         self.assertEqual(index.evidence_impacts("pkg/__init__.py"), [impact("pkg/sub.py", ["Foo"])])
 
+    def test_path_only_init_evidence_follows_nested_init_files(self):
+        same = {"pkg/__init__.py": module("i"), "pkg/inner/__init__.py": module("n")}
+        index = change_index(
+            {**same, "pkg/inner/impl.py": module("1", {"Foo": "x", "Bar": "y"})},
+            {**same, "pkg/inner/impl.py": module("2", {"Foo": "x2", "Bar": "y2"})},
+            [
+                edge("pkg/__init__.py", "pkg/inner/__init__.py", ["Foo"]),
+                edge("pkg/inner/__init__.py", "pkg/inner/impl.py", ["Bar", "Foo"]),
+            ],
+        )
+        self.assertEqual(
+            index.evidence_impacts("pkg/__init__.py"),
+            [impact("pkg/inner/impl.py", ["Foo"], through=["pkg/inner/__init__.py"])],
+        )
+
     def test_two_routes_to_one_module_merge(self):
         same = {"m.py": module("m"), "pkg/__init__.py": module("p"), "q/__init__.py": module("q")}
         index = change_index(
             {**same, "d.py": module("1", {"foo": "f", "bar": "b"})},
             {**same, "d.py": module("2", {"foo": "f2", "bar": "b2"})},
             [
-                edge("m.py", "q/__init__.py", ["bar"]),
                 edge("m.py", "pkg/__init__.py"),
-                edge("m.py", "d.py", ["foo"]),
+                edge("m.py", "d.py", ["bar", "foo"], reexports={"bar": ["q/__init__.py"]}),
                 edge("pkg/__init__.py", "d.py", ["bar"]),
                 edge("q/__init__.py", "d.py", ["bar"]),
             ],
@@ -500,6 +496,22 @@ class AnnotateViewsTests(unittest.TestCase):
         self.assertEqual(
             view_impact.annotate_views(index, views),
             {"models.py": {"direct": [], "indirect": [], "referenced": ["domain:orders"]}},
+        )
+
+    def test_changed_init_on_an_impact_chain_is_indirect(self):
+        unchanged = {"m.py": module("m")}
+        index = change_index(
+            {**unchanged, "gov/__init__.py": module("1"), "gov/rules.py": module("1", {"rule": "r"})},
+            {**unchanged, "gov/__init__.py": module("2"), "gov/rules.py": module("2", {"rule": "r2"})},
+            [
+                edge("m.py", "gov/rules.py", ["rule"], reexports={"rule": ["gov/__init__.py"]}),
+                edge("gov/__init__.py", "gov/rules.py", ["rule"]),
+            ],
+        )
+        views = {"sequence": [{"name": "flow", "steps": [{"path": "m.py"}]}]}
+        indirect = {"direct": [], "indirect": ["sequence:flow"], "referenced": []}
+        self.assertEqual(
+            view_impact.annotate_views(index, views), {"gov/__init__.py": indirect, "gov/rules.py": indirect}
         )
 
     def test_unreached_module_has_empty_lists(self):

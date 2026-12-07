@@ -15,7 +15,7 @@ import tokenize
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, NamedTuple
 
 _IGNORED_DIRECTORY_NAMES = frozenset(
     {
@@ -61,16 +61,33 @@ class _ParsedSource:
     doc: str
     source_hash: str
     symbols: tuple[tuple[str, str, str, str, int], ...]
-    imports: tuple[tuple[int, int, str | None, tuple[str, ...], bool], ...]
+    imports: tuple[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool], ...]
     parse_error: str = ""
+
+
+class _Binding(NamedTuple):
+    target: str
+    name: str = ""
+    module_alias: str = ""
+
+
+@dataclass(frozen=True)
+class _Use:
+    source: str
+    target: str
+    line: int
+    type_only: bool
+    name: str
+    imports_module: bool
+    through: tuple[str, ...] = ()
 
 
 def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
     """Return a static import graph rooted at *root*.
 
-    ``revision`` accepts a Git revision such as ``HEAD`` or a commit SHA.  Imports
-    which are dynamic, external, or map to more than one local file are omitted.  A
-    file that does not parse keeps a node with ``parseError`` but no symbols or edges out.
+    ``revision`` accepts a Git revision such as ``HEAD`` or a commit SHA.  Dynamic, external,
+    and ambiguous imports are omitted, and a name a package re-exports points at its defining
+    module.  A file that does not parse keeps a node with ``parseError`` but no edges out.
     """
 
     root = root.expanduser()
@@ -131,38 +148,48 @@ def analyze(root: Path, revision: str | None = None) -> dict[str, object]:
         if item.parse_error:
             nodes[relpath]["parseError"] = item.parse_error
 
-    first_lines: dict[tuple[str, str], int] = {}
-    edge_type_only: dict[tuple[str, str], bool] = {}
-    edge_imports: dict[tuple[str, str], set[str]] = defaultdict(set)
+    uses: list[_Use] = []
+    reexports = _PackageReexports(parsed)
     for source, item in parsed.items():
         for level, line, module, aliases, type_only in item.imports:
-            targets = _resolve_import_targets(
+            bindings = _resolve_import_targets(
                 source,
                 level,
                 module,
-                aliases,
+                tuple(name for name, _ in aliases),
                 parsed,
                 source_roots,
                 paths_by_root,
                 paths_by_name,
             )
-            for target, names in targets.items():
-                if target != source:
-                    key = (source, target)
-                    first_lines[key] = min(first_lines.get(key, line), line)
-                    edge_type_only[key] = edge_type_only.get(key, True) and type_only
-                    edge_imports[key].update(names)
+            unrenamed = {name for name, asname in aliases if asname in (None, name)}
+            for binding in bindings:
+                if binding.target == source:
+                    continue
+                uses.append(
+                    _Use(source, binding.target, line, type_only, binding.name, bool(binding.module_alias))
+                )
+                if _is_init(source) and (level > 0 or module is not None):
+                    reexports.record(source, binding, unrenamed)
+
+    grouped: dict[tuple[str, str], list[_Use]] = defaultdict(list)
+    for use in uses:
+        for resolved in reexports.attribute(use):
+            grouped[(resolved.source, resolved.target)].append(resolved)
 
     edges: dict[str, dict[str, object]] = {}
-    for (source, target), line in sorted(first_lines.items()):
-        key = (source, target)
-        edges[f"{source}|{target}"] = {
+    for (source, target), group in sorted(grouped.items()):
+        edge: dict[str, object] = {
             "source": source,
             "target": target,
-            "line": line,
-            "typeOnly": edge_type_only[key],
-            "imports": sorted(edge_imports[key]),
+            "line": min(use.line for use in group),
+            "typeOnly": all(use.type_only for use in group),
+            "imports": sorted({use.name for use in group if use.name}),
         }
+        chains = _reexport_chains(group)
+        if chains:
+            edge["reexports"] = chains
+        edges[f"{source}|{target}"] = edge
     return _result(nodes, edges, errors)
 
 
@@ -716,6 +743,10 @@ def _is_property_decorator(decorator: ast.expr) -> bool:
     return isinstance(decorator, ast.Attribute) and decorator.attr in _PROPERTY_DECORATOR_ATTRS
 
 
+def _alias_pairs(node: ast.Import | ast.ImportFrom) -> tuple[tuple[str, str | None], ...]:
+    return tuple((item.name, item.asname) for item in node.names)
+
+
 _TRY_NODES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
 _MATCH_NODE = getattr(ast, "Match", None)
 
@@ -732,7 +763,7 @@ class _SymbolAndImportCollector:
         self._in_type_checking = False
         self.symbols: list[tuple[str, str, str, bytes, int]] = []
         self.spans: list[tuple[str, int, int]] = []
-        self.imports: list[tuple[int, int, str | None, tuple[str, ...], bool]] = []
+        self.imports: list[tuple[int, int, str | None, tuple[tuple[str, str | None], ...], bool]] = []
 
     def visit(self, tree: ast.Module) -> None:
         self._visit_body(tree.body)
@@ -744,11 +775,11 @@ class _SymbolAndImportCollector:
                 self._visit_symbol(node, node.name)
             elif node_type is ast.Import:
                 self.imports.append(
-                    (0, node.lineno, None, tuple(item.name for item in node.names), self._in_type_checking)
+                    (0, node.lineno, None, _alias_pairs(node), self._in_type_checking)
                 )
             elif node_type is ast.ImportFrom:
                 self.imports.append(
-                    (node.level, node.lineno, node.module, tuple(item.name for item in node.names), self._in_type_checking)
+                    (node.level, node.lineno, node.module, _alias_pairs(node), self._in_type_checking)
                 )
             elif node_type is ast.If:
                 previous = self._in_type_checking
@@ -957,32 +988,28 @@ def _resolve_import_targets(
     source_roots: tuple[str, ...],
     paths_by_root: dict[str, dict[str, tuple[str, ...]]],
     paths_by_name: dict[str, tuple[str, ...]],
-) -> dict[str, set[str]]:
-    resolved: dict[str, set[str]] = {}
+) -> list[_Binding]:
+    bindings: list[_Binding] = []
     if level > 0:
         base_parts = list(PurePosixPath(source).parts[:-1])
         climb = level - 1
         if climb > len(base_parts):
-            return resolved
+            return bindings
         target_parts = base_parts[: len(base_parts) - climb]
         if module:
             target_parts.extend(module.split("."))
         base_targets = _lookup_posix_module(target_parts, parsed)
-        for target in base_targets:
-            resolved.setdefault(target, set())
+        bindings.extend(_Binding(target) for target in base_targets)
         for alias in aliases:
             if alias == "*":
-                for target in base_targets:
-                    resolved[target].add("*")
+                bindings.extend(_Binding(target, "*") for target in base_targets)
             else:
                 sub_targets = _lookup_posix_module([*target_parts, alias], parsed)
                 if sub_targets:
-                    for sub_target in sub_targets:
-                        resolved.setdefault(sub_target, set())
+                    bindings.extend(_Binding(target, module_alias=alias) for target in sub_targets)
                 else:
-                    for target in base_targets:
-                        resolved[target].add(alias)
-        return resolved
+                    bindings.extend(_Binding(target, alias) for target in base_targets)
+        return bindings
 
     enclosing = _enclosing_roots(source, source_roots)
     if module is None:
@@ -990,29 +1017,122 @@ def _resolve_import_targets(
             for target in _resolve_absolute_module(
                 alias, enclosing, paths_by_root, paths_by_name
             ):
-                resolved.setdefault(target, set())
-        return resolved
+                bindings.append(_Binding(target, module_alias=alias))
+        return bindings
 
     base_targets = _resolve_absolute_module(
         module, enclosing, paths_by_root, paths_by_name
     )
-    for target in base_targets:
-        resolved.setdefault(target, set())
+    bindings.extend(_Binding(target) for target in base_targets)
     for alias in aliases:
         if alias == "*":
-            for target in base_targets:
-                resolved[target].add("*")
+            bindings.extend(_Binding(target, "*") for target in base_targets)
         else:
             sub_targets = _resolve_absolute_module(
                 f"{module}.{alias}", enclosing, paths_by_root, paths_by_name
             )
             if sub_targets:
-                for sub_target in sub_targets:
-                    resolved.setdefault(sub_target, set())
+                bindings.extend(_Binding(target, module_alias=alias) for target in sub_targets)
             else:
-                for target in base_targets:
-                    resolved[target].add(alias)
-    return resolved
+                bindings.extend(_Binding(target, alias) for target in base_targets)
+    return bindings
+
+
+def _is_init(path: str) -> bool:
+    return path == "__init__.py" or path.endswith("/__init__.py")
+
+
+class _PackageReexports:
+    def __init__(self, parsed: dict[str, _ParsedSource]) -> None:
+        self._top_symbols = {
+            path: {symbol[0] for symbol in item.symbols if "." not in symbol[0]}
+            for path, item in parsed.items()
+        }
+        self._bound: dict[str, dict[str, tuple[str, str]]] = defaultdict(dict)
+        self._stars: dict[str, list[str]] = defaultdict(list)
+
+    def record(self, init: str, binding: _Binding, unrenamed: set[str]) -> None:
+        if binding.name == "*":
+            self._stars[init].append(binding.target)
+        elif binding.name in unrenamed:
+            self._bound[init][binding.name] = (binding.target, binding.name)
+        elif binding.module_alias in unrenamed:
+            self._bound[init][binding.module_alias] = (binding.target, "")
+
+    def attribute(self, use: _Use) -> list[_Use]:
+        if _is_init(use.source) or not _is_init(use.target):
+            return [use]
+        if not use.name:
+            return [use] if use.imports_module else []
+        if use.name == "*":
+            found = self._expand(use.target, frozenset())
+            kept = [use]
+        else:
+            resolved = self._resolve(use.target, use.name, frozenset())
+            found = [resolved] if resolved else []
+            kept = [] if resolved else [use]
+        return kept + [
+            _Use(use.source, target, use.line, use.type_only, name, not name, through)
+            for target, name, through in found
+            if target != use.source
+        ]
+
+    def _resolve(
+        self, init: str, name: str, seen: frozenset[str]
+    ) -> tuple[str, str, tuple[str, ...]] | None:
+        if init in seen:
+            return None
+        seen = seen | {init}
+        bound = self._bound[init].get(name)
+        if bound is not None:
+            target, taken = bound
+            if not taken or not _is_init(target):
+                return target, taken, (init,)
+            if target in seen:
+                return None
+            deeper = self._resolve(target, taken, seen)
+            return (deeper[0], deeper[1], (init, *deeper[2])) if deeper else (target, taken, (init,))
+        if name in self._top_symbols.get(init, ()):
+            return None
+        stars = self._stars[init]
+        for target in stars:
+            if _is_init(target):
+                deeper = self._resolve(target, name, seen)
+                if deeper:
+                    return deeper[0], deeper[1], (init, *deeper[2])
+            elif name in self._top_symbols.get(target, ()):
+                return target, name, (init,)
+        if len(stars) == 1 and stars[0] not in seen:
+            return stars[0], name, (init,)
+        return None
+
+    def _expand(self, init: str, seen: frozenset[str]) -> list[tuple[str, str, tuple[str, ...]]]:
+        if init in seen:
+            return []
+        found = [
+            resolved for name in self._bound[init] if (resolved := self._resolve(init, name, seen))
+        ]
+        for target in self._stars[init]:
+            if _is_init(target):
+                found.extend(
+                    (deep_target, name, (init, *through))
+                    for deep_target, name, through in self._expand(target, seen | {init})
+                )
+            else:
+                found.append((target, "*", (init,)))
+        return found
+
+
+def _reexport_chains(group: list[_Use]) -> dict[str, list[str]]:
+    direct = {use.name for use in group if use.name and not use.through}
+    chains: dict[str, tuple[str, ...]] = {}
+    for use in group:
+        if not use.name or not use.through or use.name in direct:
+            continue
+        current = chains.get(use.name)
+        if current is None or (len(use.through), use.through) < (len(current), current):
+            chains[use.name] = use.through
+    return {name: list(chains[name]) for name in sorted(chains)}
 
 
 def _unique_module_paths(

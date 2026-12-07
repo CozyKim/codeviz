@@ -260,7 +260,7 @@
     const fd = params.get("fd");
     if (fd && ["both", "upstream", "downstream"].includes(fd)) gs.focusDirection = fd;
     const fh = params.get("fh");
-    if (fh && ["1", "reexport", "2"].includes(fh)) gs.focusHops = fh;
+    if (fh && ["1", "2"].includes(fh)) gs.focusHops = fh;
 
     if (params.has("tp")) state.treemap.path = params.get("tp") || "";
     const ts = params.get("ts");
@@ -1006,6 +1006,12 @@
         line: ref.line || null,
         typeOnly: Boolean(ref.typeOnly),
         imports: Array.isArray(ref.imports) ? ref.imports.map((v) => asText(v)).filter(Boolean) : [],
+        reexports: Object.fromEntries(
+          Object.entries(asRecord(ref.reexports)).map(([name, chain]) => [
+            name,
+            Array.isArray(chain) ? chain.map((v) => asText(v)).filter(Boolean) : [],
+          ])
+        ),
       };
       let outList = outgoingByPath.get(edge.source);
       if (!outList) {
@@ -1066,7 +1072,7 @@
 
   function moduleReviewHash(path, isTest) {
     const ref = `node:file:${path}`;
-    const params = new URLSearchParams({ d: "all", sel: ref, f: "1", fa: ref, fh: "reexport" });
+    const params = new URLSearchParams({ d: "all", sel: ref, f: "1", fa: ref });
     if (isTest) params.set("tests", "0");
     return `#graph?${params}`;
   }
@@ -1437,13 +1443,7 @@
     const hop1 = expandHop(focusSeeds);
     for (const id of hop1) frontier.add(id);
 
-    if (hops === "reexport") {
-      const isPackageInit = (id) => id === "file:__init__.py" || (id.startsWith("file:") && id.endsWith("/__init__.py"));
-      let seeds = new Set([...frontier].filter(isPackageInit));
-      while (seeds.size) seeds = new Set([...expandHop(seeds)].filter(isPackageInit));
-    } else if (hops === "2") {
-      expandHop(frontier);
-    }
+    if (hops === "2") expandHop(frontier);
     return { allowed, matchedKeys };
   }
 
@@ -2836,10 +2836,17 @@
     const tagFor = (name) => {
       const node = definingModule(edge.target, name);
       const popup = node && symbolPopup(node, name);
-      if (!popup) return element("span", "import-tag", name);
+      const chain = edge.reexports[name] || [];
+      const through = chain.length ? `re-exported through ${chain.join(" → ")}` : "";
+      if (!popup) {
+        const tag = element("span", "import-tag", name);
+        if (through) tag.title = through;
+        return tag;
+      }
       const tag = element("button", "import-tag", name);
       tag.type = "button";
-      tag.title = node.path === edge.target ? popup.hint : `${popup.hint} (defined in ${node.path})`;
+      const hint = node.path === edge.target ? popup.hint : `${popup.hint} (defined in ${node.path})`;
+      tag.title = through ? `${hint} · ${through}` : hint;
       tag.addEventListener("click", popup.open);
       return tag;
     };
@@ -2859,14 +2866,44 @@
   // The two modules of an import edge, each a button that selects its module in the graph.
   function renderEdgeEnds(edge, className) {
     const wrap = element("div", className);
-    const end = (path) => {
-      const btn = element("button", "edge-end", path);
-      btn.type = "button";
-      btn.title = `Select ${path} in the graph`;
-      btn.addEventListener("click", () => selectGraphModule(path));
-      return btn;
-    };
-    wrap.append(end(edge.source), element("span", "arrow", "→"), end(edge.target));
+    wrap.append(moduleSelectButton(edge.source), element("span", "arrow", "→"), moduleSelectButton(edge.target));
+    return wrap;
+  }
+
+  function moduleSelectButton(path) {
+    const btn = element("button", "edge-end", path);
+    btn.type = "button";
+    btn.title = `Select ${path} in the graph`;
+    btn.addEventListener("click", () => selectGraphModule(path));
+    return btn;
+  }
+
+  function renderReexportRoutes(edge) {
+    const routes = new Map();
+    for (const name of edge.imports) {
+      const chain = edge.reexports[name] || [];
+      if (!chain.length) continue;
+      const key = chain.join("\n");
+      if (!routes.has(key)) routes.set(key, { chain, names: [] });
+      routes.get(key).names.push(name);
+    }
+    if (!routes.size) return null;
+    const wrap = element("div");
+    wrap.appendChild(element("div", "detail-label", "Re-exported through"));
+    const list = element("div", "bundle-list");
+    for (const { chain, names } of routes.values()) {
+      const path = element("div", "bundle-path");
+      chain.forEach((initPath, index) => {
+        if (index) path.appendChild(element("span", "arrow", "→"));
+        path.appendChild(moduleSelectButton(initPath));
+      });
+      const left = element("div");
+      left.append(path, element("span", "symbol-doc", names.join(", ")));
+      const row = element("div", "bundle-row");
+      row.append(left, element("span", "symbol-line", plural(names.length, "name")));
+      list.appendChild(row);
+    }
+    wrap.appendChild(list);
     return wrap;
   }
 
@@ -2981,7 +3018,8 @@
         const otherPath = direction === "downstream" ? edge.target : edge.source;
         const parts = otherPath.split("/");
         const shortPath = parts.length > 2 ? parts.slice(-2).join("/") : otherPath;
-        const isReexport = parts.at(-1) === "__init__.py";
+        const isReexport =
+          direction === "downstream" ? Object.keys(edge.reexports).length > 0 : parts.at(-1) === "__init__.py";
         const row = element("div", "dep-row");
         const mainBtn = element("button", "dep-main");
         mainBtn.type = "button";
@@ -3170,6 +3208,11 @@
           box.appendChild(element("div", "inspector-rule"));
           box.appendChild(element("div", "detail-label", `Imported symbols (${edge.imports.length})`));
           box.appendChild(renderImportNames(edge));
+        }
+        const routes = renderReexportRoutes(edge);
+        if (routes) {
+          box.appendChild(element("div", "inspector-rule"));
+          box.appendChild(routes);
         }
 
         box.appendChild(element("div", "inspector-rule"));

@@ -50,7 +50,7 @@ class CodevizTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode())
             data = json.loads(proc.stdout.decode("utf-8"))
             self.assertEqual(data["moduleCount"], 3)
-            self.assertEqual(data["edgeCount"], 2)  # test_service -> app/__init__.py and app/service.py
+            self.assertEqual(data["edgeCount"], 1)
             self.assertIn("src", data["packageSummary"])
             self.assertIn("tests", data["packageSummary"])
             self.assertFalse((root / ".codeviz" / "analysis" / "sources").exists())

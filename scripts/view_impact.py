@@ -50,18 +50,18 @@ class ChangeIndex:
         """Return one ``{"via", "through", "names", "scope"}`` per changed module that the
         non-``typeOnly`` imports of *path* reach, sorted by ``via``.
 
-        Imported names follow ``__init__.py`` re-exports; an unmatched name ends its chain.
+        A name's ``through`` is its edge's ``reexports`` chain.  An import that still ends at
+        an ``__init__.py`` continues along that package's own edges; an unmatched name stops.
         A changed module that did not parse on either side is reached at module scope.
         """
 
         found: dict[str, Impact] = {}
         for import_edge in self._outgoing.get(path, ()):
-            self._reach(import_edge["target"], set(import_edge["imports"]), [], path, found)
+            for through, names in _names_by_chain(import_edge).items():
+                self._reach(import_edge["target"], names, list(through), found)
         return [found[via] for via in sorted(found)]
 
-    def _reach(
-        self, target: str, names: set[str], through: list[str], origin: str, found: dict[str, Impact]
-    ) -> None:
+    def _reach(self, target: str, names: set[str], through: list[str], found: dict[str, Impact]) -> None:
         edges = self._outgoing.get(target, ())
         if target in self._status and unparsed(self._current.get(target), self._base.get(target)):
             _merge(found, target, through, set(), "module")
@@ -79,20 +79,10 @@ class ChangeIndex:
                 _merge(found, target, through, set(), "module")
         if PurePosixPath(target).name != "__init__.py" or target in through:
             return
-        if not names and not through and self._imports_below(origin, target):
-            return
         for import_edge in edges:
             passed = _passed_names(names, import_edge)
             if passed is not None:
-                self._reach(import_edge["target"], passed, [*through, target], origin, found)
-
-    def _imports_below(self, origin: str, init_path: str) -> bool:
-        folder = PurePosixPath(init_path).parent
-        prefix = "" if folder == PurePosixPath(".") else f"{folder}/"
-        return any(
-            e["target"] != init_path and e["target"].startswith(prefix)
-            for e in self._outgoing.get(origin, ())
-        )
+                self._reach(import_edge["target"], passed, [*through, target], found)
 
     def _changed_symbols(self, path: str) -> dict[str, str]:
         if path not in self._status:
@@ -110,6 +100,7 @@ def annotate_views(
 
     An item never gets both keys, and an unreached item gets neither.  Every changed module
     maps each ``"<mode>:<name>"`` view into at most one of direct, indirect, referenced.
+    A changed ``__init__.py`` on an impact's ``through`` chain is indirect like its ``via``.
     """
 
     ranks: dict[str, dict[str, int]] = {path: {} for path in index.changed_modules}
@@ -136,7 +127,8 @@ def annotate_views(
                     if impacts:
                         item["impacts"] = impacts
                     for found in impacts:
-                        link(found["via"], view_key, "indirect")
+                        for module_path in (found["via"], *found["through"]):
+                            link(module_path, view_key, "indirect")
                     link(path, view_key, "referenced")
 
     return {
@@ -158,6 +150,14 @@ def _merge(found: dict[str, Impact], via: str, through: list[str], names: set[st
         impact["scope"] = "module"
     if len(through) < len(impact["through"]):
         impact["through"] = list(through)
+
+
+def _names_by_chain(import_edge: dict) -> dict[tuple[str, ...], set[str]]:
+    chains = import_edge.get("reexports", {})
+    routes: dict[tuple[str, ...], set[str]] = {}
+    for name in import_edge["imports"]:
+        routes.setdefault(tuple(chains.get(name, ())), set()).add(name)
+    return routes or {(): set()}
 
 
 def _carries(import_edge: dict, name: str) -> bool:
