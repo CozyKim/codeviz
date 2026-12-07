@@ -5,10 +5,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import analysis_engine
 import codeviz
 import view_history
 
@@ -322,6 +324,41 @@ class SelectTests(RepoTestCase):
         history = history_of(repo.payload(head), "flow")
 
         self.assertEqual((history["status"], history["before"]["title"]), ("matched", "V0"))
+
+    def test_many_recorded_commits_take_a_fixed_number_of_git_calls(self):
+        repo = self.repo()
+        repo.init()
+
+        def save_at(label):
+            repo.write({"README.md": f"# {label}\n"})
+            head = repo.commit(label)
+            repo.save("sequence", flow(label, PLACE))
+            return head
+
+        save_at("main 0")
+        fork = save_at("main 1")
+        save_at("main 2")
+        repo.write({"README.md": "# base\n"})
+        base = repo.commit("base")
+        save_at("after 0")
+        save_at("after 1")
+        repo.git("switch", "-q", "-c", "side", fork)
+        save_at("side 0")
+        save_at("side 1")
+        repo.git("switch", "-q", "main")
+        history_dir = repo.root / ".codeviz" / "history"
+        with (history_dir / "index.jsonl").open("a", encoding="utf-8") as out:
+            out.write(json.dumps(repo.index()[-1] | {"head": "0" * 40}) + "\n")
+        current = json.loads((repo.root / ".codeviz" / "views" / "sequences" / "flow.json").read_bytes())
+        views = {"sequence": [current]}
+        base_graph = analysis_engine.analyze(repo.root, base)
+
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            view_history.attach(repo.root, history_dir, base, base_graph, views, {"sequence": {"flow"}})
+
+        history = current["history"]
+        self.assertEqual((history["status"], history["before"]["title"]), ("matched", "main 2"))
+        self.assertLessEqual(run.call_count, 3)
 
     def test_an_amended_base_matches_by_evidence_hash(self):
         repo = self.repo()

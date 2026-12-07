@@ -12,6 +12,7 @@ import tempfile
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -155,7 +156,10 @@ def attach(
         return removed, "no-base-commit"
 
     entries = _read_index(history_dir / "index.jsonl")
-    lookup = _Base(root, history_dir / "objects", base, base_graph)
+    heads = {
+        entry.head for view_entries in entries.values() for entry in view_entries if entry.head not in (None, base)
+    }
+    lookup = _Base(root, history_dir / "objects", base, base_graph, heads)
     usable = False
     for view_type, view_list in views.items():
         for view in view_list:
@@ -207,12 +211,12 @@ def compare(view_type: str, before: dict, after: dict) -> dict[str, object]:
 
 
 class _Base:
-    def __init__(self, root: Path, objects: Path, commit: str, graph: dict[str, object]):
+    def __init__(self, root: Path, objects: Path, commit: str, graph: dict[str, object], heads: set[str]):
         self._root = root
         self._objects = objects
         self.commit = commit
         self.graph = graph
-        self._relations: dict[str, Relation] = {}
+        self._heads = heads
         self._snapshots: dict[tuple[str, str], dict | None] = {}
 
     def relation(self, head: str | None) -> Relation:
@@ -220,16 +224,31 @@ class _Base:
             return "unrelated"
         if head == self.commit:
             return "base"
-        if head not in self._relations:
-            merge_base = (_git(self._root, "merge-base", self.commit, head) or "").strip()
-            self._relations[head] = (
-                "ancestor"
-                if merge_base == head
-                else "descendant"
-                if merge_base == self.commit
-                else "unrelated"
-            )
-        return self._relations[head]
+        return self._relatives.get(head, "unrelated")
+
+    @cached_property
+    def _relatives(self) -> dict[str, Relation]:
+        found = _git(
+            self._root,
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype)",
+            stdin="".join(f"{head}\n" for head in self._heads),
+        )
+        commits = [line.split()[0] for line in (found or "").splitlines() if line.endswith(" commit")]
+        if not commits:
+            return {}
+        tips = "".join(f"{commit}\n" for commit in commits) + f"^{self.commit}\n"
+        listed = _git(self._root, "rev-list", "--stdin", stdin=tips)
+        on_path = _git(self._root, "rev-list", "--ancestry-path", "--stdin", stdin=tips)
+        if listed is None or on_path is None:
+            return {}
+        not_ancestors = set(listed.split())
+        descendants = set(on_path.split())
+        return {
+            commit: "descendant" if commit in descendants else "ancestor"
+            for commit in commits
+            if commit in descendants or commit not in not_ancestors
+        }
 
     def snapshot(self, view_type: str, view_hash: str) -> dict | None:
         key = (view_type, view_hash)
@@ -281,7 +300,7 @@ class _Facts:
 
 
 def _clean_at_base(facts: _Facts, entry: Entry) -> bool:
-    return facts.relation(entry) == "base" and entry.clean and facts.check(entry) != "mismatch"
+    return entry.head == facts.base.commit and entry.clean and facts.check(entry) != "mismatch"
 
 
 def _at_an_ancestor(facts: _Facts, entry: Entry) -> bool:
@@ -538,12 +557,12 @@ def _clean(root: Path) -> bool:
     return not any(path and not _ignored_source_path(path) for path in changed.split("\0"))
 
 
-def _git(root: Path, *args: str) -> str | None:
+def _git(root: Path, *args: str, stdin: str = "") -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", os.fspath(root), *args],
             check=False,
-            stdin=subprocess.DEVNULL,
+            input=stdin.encode(),
             capture_output=True,
         )
     except OSError:
