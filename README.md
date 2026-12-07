@@ -111,12 +111,12 @@ The marks above show whether the code behind a diagram changed. **Diagram vs bas
 In a Git repository with at least one commit, every `--refresh` keeps a copy of the view that it saves in `.codeviz/history/`. You do nothing extra. With `--diff`, codeviz finds the version of each saved view at the `--base` revision and pairs its steps, nodes, and relationships with the current ones. Turn on **Diagram vs base** in the **BUSINESS VIEWS** header or in the toolbar of an agent-made diagram. Each diagram then draws both versions as one.
 
 - Cyan `+` marks an item that was added to the diagram.
-- Yellow `~` marks an item whose label, kind, description, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field.
+- Yellow `~` marks an item whose label, kind, description, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field. A changed label also shows on the canvas: the old label, struck through and faded, sits next to the new one.
 - Coral `−` marks an item that was removed from the diagram. It stays on the canvas as a faded, dashed ghost. A removed step has no number.
 - Violet `↕` marks a step that moved in the call order. A step that only shifted because another step was added or removed before it does not count as moved.
 - Unchanged items fade. An edit to evidence alone, such as a new path or symbol, marks nothing.
 
-While the toggle is on, the agent-made diagrams show these marks instead of the code marks. The inspector still shows the **This change** block, and the dependency graph keeps its code marks. The **Changes** tab shows a card for each diagram that changed, with its `+`, `~`, and `−` counts, and the tab dots follow diagram changes. The URL of the **Changes** tab and of each agent-made diagram keeps the toggle, so a link reopens it.
+While the toggle is on, it reads **Diagram vs base: on**, and a line under the toolbar names the base and says that code change marks are hidden. On the **Changes** tab, the line sits next to the toggle. The agent-made diagrams show these marks instead of the code marks. The inspector still shows the **This change** block, and the dependency graph keeps its code marks. The **Changes** tab shows a card for each diagram that changed, with its `+`, `~`, and `−` counts, and the tab dots follow diagram changes. The URL of the **Changes** tab and of each agent-made diagram keeps the toggle, so a link reopens it.
 
 A diagram created after the base gets a banner that marks it as new, and all of its items are added. A diagram that existed at the base and is gone now joins its list as `<title> (removed)`, drawn as ghosts. A changed title shows in a banner.
 

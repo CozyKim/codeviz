@@ -1211,6 +1211,11 @@
     return { key: `diagram-${change.status}`, module: false, moved: change.moved };
   }
 
+  function oldLabel(item) {
+    const change = item.diagram;
+    return change?.before && change.fields.includes("label") ? change.before.label : "";
+  }
+
   const MARKS = {
     added: {
       cls: "mk-added",
@@ -1394,11 +1399,17 @@
     const visible = Boolean(state.payload?.diff && state.payload.hasHistory);
     const ready = Boolean(state.model?.changes?.diagram.ready);
     const note = visible && !ready ? state.payload.historyNote : "";
+    const on = showDiagramDiff();
     for (const btn of document.querySelectorAll("[data-diagram-toggle]")) {
       btn.hidden = !visible;
       btn.disabled = !ready;
       btn.title = note || "Draw each saved diagram against its version at the base";
-      btn.setAttribute("aria-pressed", String(showDiagramDiff()));
+      btn.textContent = on ? "Diagram vs base: on" : "Diagram vs base";
+      btn.setAttribute("aria-pressed", String(on));
+    }
+    for (const line of document.querySelectorAll("[data-diagram-mode-line]")) {
+      line.hidden = !on;
+      line.textContent = on ? `Diagram changes since ${state.payload.baseLabel}. Code change marks are hidden.` : "";
     }
     const noteEl = $("changes-diagram-note");
     noteEl.hidden = !note;
@@ -4805,18 +4816,18 @@
 
   function computeInterpretedNodeSize(mode, node) {
     if (mode === "state" && (node.kind === "initial" || node.kind === "final")) {
-      return { width: 146, height: 42 };
+      return { width: 146, height: oldLabel(node) ? 57 : 42 };
     }
     if (mode === "domain" && node.kind === "entity") {
-      const titleLines = wrapLines(node.label, 24, 2);
+      const titleCount = wrapLines(oldLabel(node), 24, 2).length + wrapLines(node.label, 24, 2).length;
       const attrs = node.attributes || [];
       const shownCount = Math.min(8, attrs.length) + (attrs.length > 8 ? 1 : 0);
-      const height = Math.max(106, 46 + titleLines.length * 16 + 14 + shownCount * 15 + 14);
+      const height = Math.max(106, 46 + titleCount * 16 + 14 + shownCount * 15 + 14);
       return { width: 256, height };
     }
-    const titleLines = wrapLines(node.label, 25, 2);
+    const titleCount = wrapLines(oldLabel(node), 25, 2).length + wrapLines(node.label, 25, 2).length;
     const descLines = wrapLines(node.description || node.doc || "No description", 32, 3);
-    const height = Math.max(98, 42 + titleLines.length * 16 + descLines.length * 14 + 20);
+    const height = Math.max(98, 42 + titleCount * 16 + descLines.length * 14 + 20);
     return { width: 248, height };
   }
 
@@ -5127,15 +5138,17 @@
     });
 
     const elkEdges = view.relationships.map((r) => {
+      const oldLines = wrapLines(oldLabel(r), 22, 3);
       const lines = wrapLines(r.label, 22, 3);
-      const widest = Math.max(56, ...lines.map((l) => estimateTextWidth(l, 6.4)));
+      const widest = Math.max(56, ...[...oldLines, ...lines].map((l) => estimateTextWidth(l, 6.4)));
       const labelW = Math.min(260, Math.max(76, widest + 18));
-      const labelH = lines.length * 14 + 10;
+      const labelH = (oldLines.length + lines.length) * 14 + 10;
       return {
         id: r.id,
         sources: [r.source],
         targets: [r.target],
         labels: [{ text: r.label, width: labelW, height: labelH }],
+        _oldLines: oldLines,
         _lines: lines,
         _labelW: labelW,
         _labelH: labelH,
@@ -5257,8 +5270,9 @@
             rx: "5",
           })
         );
-        spec._lines.forEach((line, idx) => {
-          svgText(g, lx + lbl.width / 2, ly + 15 + idx * 14, line, "i-edge-label", {
+        [...spec._oldLines, ...spec._lines].forEach((line, idx) => {
+          const cls = idx < spec._oldLines.length ? "i-edge-label diagram-old-label" : "i-edge-label";
+          svgText(g, lx + lbl.width / 2, ly + 15 + idx * 14, line, cls, {
             "text-anchor": "middle",
           });
         });
@@ -5330,7 +5344,9 @@
           g.appendChild(svgElement("circle", { class: "i-kind-icon-dot", cx: "20", cy: "21", r: "3.5" }));
         }
         svgText(g, 36, 17, cfg.kinds[node.kind], "i-node-kind");
-        svgText(g, 36, 32, truncate(node.label, 14), "i-node-title");
+        const old = oldLabel(node);
+        if (old) svgText(g, 36, 32, truncate(old, 14), "i-node-title diagram-old-label");
+        svgText(g, 36, old ? 47 : 32, truncate(node.label, 14), "i-node-title");
       } else {
         g.appendChild(
           svgElement("rect", {
@@ -5361,8 +5377,11 @@
 
         if (node.stale) appendTag(g, pos.width - 10, 8, MARKS.stale.glyph, MARKS.stale.tag, "end");
 
-        const titleLines = wrapLines(node.label, 25, 2);
-        titleLines.forEach((line, idx) => svgText(g, 14, 42 + idx * 16, line, "i-node-title"));
+        const oldLines = wrapLines(oldLabel(node), 25, 2);
+        const titleLines = [...oldLines, ...wrapLines(node.label, 25, 2)];
+        titleLines.forEach((line, idx) => {
+          svgText(g, 14, 42 + idx * 16, line, idx < oldLines.length ? "i-node-title diagram-old-label" : "i-node-title");
+        });
         const bodyTop = 42 + titleLines.length * 16 + 4;
 
         if (mode === "domain" && node.kind === "entity") {
@@ -5549,7 +5568,7 @@
       const j = actorIndex.get(step.target);
       if (i !== j) {
         const span = Math.abs(i - j);
-        const needed = estimateTextWidth(`${idx + 1}. ${step.label}`, 6.8) + 48;
+        const needed = estimateTextWidth(`${idx + 1}. ${[oldLabel(step), step.label].filter(Boolean).join(" ")}`, 6.8) + 48;
         const perGap = needed / span;
         for (let k = Math.min(i, j); k < Math.max(i, j); k++) {
           gapWidths[k] = Math.max(gapWidths[k], perGap);
@@ -5610,10 +5629,18 @@
       g.appendChild(arrow);
       const labelX = isSelf ? x1 + 66 : (x1 + x2) / 2;
       const anchor = { "text-anchor": isSelf ? "start" : "middle" };
+      const limit = isSelf ? 30 : 38;
+      const old = oldLabel(step);
+      if (old && isSelf) svgText(g, labelX, y - 10, truncate(old, limit), "sequence-label diagram-old-label", anchor);
       const label = svgText(g, labelX, isSelf ? y + 4 : y - 10, "", "sequence-label", anchor);
       const glyph = mark && markGlyph(mark, step);
       if (glyph) label.appendChild(svgElement("tspan", { class: "mk-glyph" })).textContent = `${glyph} `;
-      label.append(`${number ? `${number}. ` : ""}${truncate(step.label, isSelf ? 30 : 38)}`);
+      label.append(number ? `${number}. ` : "");
+      if (old && !isSelf) {
+        label.appendChild(svgElement("tspan", { class: "diagram-old-label" })).textContent = truncate(old, limit);
+        label.append(" ");
+      }
+      label.append(truncate(step.label, limit));
       if (step.stale) label.appendChild(svgElement("tspan", { class: "stale-glyph" })).textContent = ` ${MARKS.stale.glyph}`;
       svgText(g, labelX, isSelf ? y + 20 : y + 17, truncate(step.symbol || step.path, isSelf ? 30 : 36), "sequence-path", anchor);
       scene.appendChild(g);
@@ -5624,7 +5651,9 @@
       btn.setAttribute("aria-current", String(isSelected));
       const listNumber = number ? number.padStart(2, "0") : "––";
       btn.appendChild(element("span", "step-number", `${listNumber}  ${step.source} → ${step.target}`));
-      btn.appendChild(element("span", "step-label", `${step.label}${step.stale ? " · evidence changed" : ""}`));
+      const stepLabel = element("span", "step-label", `${step.label}${step.stale ? " · evidence changed" : ""}`);
+      if (old) stepLabel.prepend(element("s", "diagram-old-label", old), " ");
+      btn.appendChild(stepLabel);
       btn.appendChild(
         element(
           "span",
