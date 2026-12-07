@@ -17,7 +17,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 - **No server, no install, no network.** Double-click the file and it opens in any modern browser, even offline.
 - **Easy to share.** Attach it to a pull request, an issue, a chat thread, or an email, or drop it on any static host.
 - **Same viewer as the live mode.** Search, zoom, drill-down, focus mode, and the evidence inspector all work in the exported file.
-- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs.
+- **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs. It also carries each diagram's version at the base, so **Diagram vs base** works in the shared file.
 
 👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. The diagram screenshots on this page were taken from that file with all network access blocked.
 
@@ -103,6 +103,26 @@ Drag across lines in the popup, and **Copy ref** copies a line reference such as
 In the live viewer, every symbol opens, changed or not. An exported file opens only the changed symbols, because it does not carry the rest of your source.
 
 The screenshot compares [psf/requests](https://github.com/psf/requests) `v2.34.2` with commit `3c7baaa`.
+
+### See how each diagram changed since the base
+
+The marks above show whether the code behind a diagram changed. **Diagram vs base** shows whether the diagram itself changed.
+
+In a Git repository with at least one commit, every `--refresh` keeps a copy of the view that it saves in `.codeviz/history/`. You do nothing extra. With `--diff`, codeviz finds the version of each saved view at the `--base` revision and pairs its steps, nodes, and relationships with the current ones. Turn on **Diagram vs base** in the **BUSINESS VIEWS** header or in the toolbar of an agent-made diagram. Each diagram then draws both versions as one.
+
+- Cyan `+` marks an item that was added to the diagram.
+- Yellow `~` marks an item whose label, kind, description, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field.
+- Coral `−` marks an item that was removed from the diagram. It stays on the canvas as a faded, dashed ghost. A removed step has no number.
+- Violet `↕` marks a step that moved in the call order. A step that only shifted because another step was added or removed before it does not count as moved.
+- Unchanged items fade. An edit to evidence alone, such as a new path or symbol, marks nothing.
+
+While the toggle is on, the agent-made diagrams show these marks instead of the code marks. The inspector still shows the **This change** block, and the dependency graph keeps its code marks. The **Changes** tab shows a card for each diagram that changed, with its `+`, `~`, and `−` counts, and the tab dots follow diagram changes. The URL of the **Changes** tab and of each agent-made diagram keeps the toggle, so a link reopens it.
+
+A diagram created after the base gets a banner that marks it as new, and all of its items are added. A diagram that existed at the base and is gone now joins its list as `<title> (removed)`, drawn as ghosts. A changed title shows in a banner.
+
+Some views have no version at the base, for example a view saved before codeviz kept history. Such a view draws as it is now, with a banner and no marks. When no view has a version at the base, the toggle is disabled and a note next to it says why.
+
+When copies were saved at the base commit with no uncommitted Python changes, the last of them is the base version. Suppose that you edit only a diagram while your tree matches the base commit, and you save it again. That copy then becomes the base version, so `--base` at that commit shows no change for the edit.
 
 ## Diagrams that stay honest
 

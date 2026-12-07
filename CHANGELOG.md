@@ -2,6 +2,16 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- Every `--refresh` keeps the view that it saves in `.codeviz/history/`. `objects/` holds each version once, named by its SHA-256, and `index.jsonl` gets one line per save with the commit and whether the Python code matched that commit. Nothing is recorded outside Git or before the first commit, and a failed record prints a warning without failing the refresh.
+- With `--diff`, each saved interpreted view gets its version at the `--base` revision. A **Diagram vs base** toggle in the **BUSINESS VIEWS** header and in each interpreted view's toolbar draws that version and the current one as one diagram. Cyan `+`, yellow `~`, and coral `−` mark items added to, changed in, and removed from the diagram, and removed items stay as faded ghosts. A violet `↕` marks a step that moved in the call order. The inspector shows the old and new value of each changed field. An edit to evidence alone marks nothing.
+- A view created after the base shows as new, and a view that existed at the base and is gone joins its list as removed. A view with no version at the base draws unmarked under a banner. When no view has one, the toggle is disabled and a note says why.
+- With the toggle on, the **Changes** tab has a card for each changed diagram with `+N ~N −N` counts, the tab dots follow diagram changes, and the review popup queues those cards. The URL keeps the mode as `b=1` on the **Changes** tab and the interpreted views.
+- The `--diff` payload has a new `history` field on each interpreted view, plus `removedViews` and `historyNote`. An `--export` file carries them, so the toggle works offline.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
