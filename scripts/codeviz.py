@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from analysis_engine import analyze, working_signature
 from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows, unparsed
+import view_history
 from view_impact import ChangeIndex, annotate_views
 
 _INTERPRETED_VIEW_FOLDERS = {
@@ -38,6 +39,11 @@ _NETWORK_NODE_KINDS = {
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
 _SCAN_CACHE_VERSION = 5
+_HISTORY_NOTES = {
+    "": "",
+    "no-snapshot": "No saved diagram matches this base. Snapshots are recorded on every --refresh.",
+    "no-base-commit": "There is no diagram history before the first commit.",
+}
 
 
 def encode(value):
@@ -219,6 +225,21 @@ def raise_validation_errors(errors):
     raise ValueError("Validation failed:\n- " + "\n- ".join(shown) + suffix)
 
 
+def write_view(root, state, view_type, view):
+    target = state / "views" / _INTERPRETED_VIEW_FOLDERS[view_type] / f"{view['name']}.json"
+    data = encode(view)
+    try:
+        previous = target.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    write_atomic(target, data)
+    try:
+        view_history.record(root, state / "history", view_type, view["name"], data, previous)
+    except (OSError, ValueError) as exc:
+        print(f"Warning: view history not recorded: {exc}", file=sys.stderr)
+    return target
+
+
 def store_sequence(root, state, graph, candidate):
     errors = []
     name = check_view_name(candidate, errors)
@@ -253,10 +274,7 @@ def store_sequence(root, state, graph, candidate):
             steps.append(step)
 
     raise_validation_errors(errors)
-    view = {"name": name, "title": title, "steps": steps}
-    target = state / "views" / "sequences" / f"{name}.json"
-    write_atomic(target, encode(view))
-    return target
+    return write_view(root, state, "sequence", {"name": name, "title": title, "steps": steps})
 
 
 def store_interpreted_view(root, state, graph, candidate, view_type):
@@ -425,9 +443,7 @@ def store_interpreted_view(root, state, graph, candidate, view_type):
     }
     if view_type == "context":
         view["system"] = focal_system
-    target = state / "views" / _INTERPRETED_VIEW_FOLDERS[view_type] / f"{name}.json"
-    write_atomic(target, encode(view))
-    return target
+    return write_view(root, state, view_type, view)
 
 
 def store_context(root, state, graph, candidate):
@@ -633,6 +649,14 @@ def _views_signature(root, state, non_python_paths):
             except OSError:
                 digest.update(f"np:{relpath}\0unreadable\0".encode())
     return digest.hexdigest()
+
+
+def _stat_signature(path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
 def _collect_non_python_paths(payload, graph):
@@ -1009,7 +1033,15 @@ class Project:
 
         prev_non_python_paths = self._non_python_paths
         views_sig = _views_signature(self.root, self.state, prev_non_python_paths)
-        cache_key = (self.signature, self.diff, revision_key, self.raw_impacts, views_sig)
+        history_sig = _stat_signature(self.state / "history" / "index.jsonl") if self.diff else None
+        cache_key = (
+            self.signature,
+            self.diff,
+            revision_key,
+            self.raw_impacts,
+            views_sig,
+            history_sig,
+        )
         if cache_key == self._payload_cache_key and self._payload_cache is not None:
             return self._payload_cache
 
@@ -1040,13 +1072,20 @@ class Project:
             payload["moduleDiffs"] = module_diffs(
                 self.root, self.base_key, graph, self.baseline
             )
+            views_by_mode = {
+                mode: payload[folder] for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
+            }
             payload["moduleViews"] = annotate_views(
                 ChangeIndex(graph, self.baseline, raw_impacts=self.raw_impacts),
-                {
-                    mode: payload[folder]
-                    for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
-                },
+                views_by_mode,
             )
+            removed_views, history_note = view_history.attach(
+                self.root, self.state / "history", self.base_key, self.baseline, views_by_mode
+            )
+            payload["removedViews"] = {
+                _INTERPRETED_VIEW_FOLDERS[mode]: views for mode, views in removed_views.items()
+            }
+            payload["historyNote"] = _HISTORY_NOTES[history_note]
             if self.raw_impacts:
                 payload["rawImpacts"] = True
             if self.base_key:
@@ -1064,6 +1103,7 @@ class Project:
             revision_key,
             self.raw_impacts,
             updated_sig,
+            history_sig,
         )
         self._payload_cache = payload
         return payload
