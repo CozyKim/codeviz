@@ -143,7 +143,7 @@
       state: { name: "", selected: null, hover: null, layout: null, renderGen: 0 },
     },
     treemap: { path: "", selected: null, hover: null, tree: null },
-    changes: { status: "all", nature: "all", mergeTests: false, testsOpen: false, expanded: new Set(), review: null },
+    changes: { status: "all", nature: "all", mergeTests: false, testsOpen: false, expanded: new Set(), review: null, reviewAt: null },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -240,11 +240,10 @@
       state.interpreted[mode].selected = null;
       state.interpreted[mode].hover = null;
     }
-    state.changes.review = null;
+    applyReviewQuery(state.mode === "changes" ? rawQuery : "");
     if (!rawQuery) return;
 
     const params = new URLSearchParams(rawQuery);
-    if (state.mode === "changes") state.changes.review = params.get("review");
     const d = params.get("d");
     if (d && ["1", "2", "all", "auto"].includes(d)) gs.depth = d;
     if (params.has("drill")) gs.drillPath = params.get("drill") || "";
@@ -281,6 +280,12 @@
     }
   }
 
+  function applyReviewQuery(query) {
+    const params = new URLSearchParams(query);
+    state.changes.review = params.get("review");
+    state.changes.reviewAt = params.get("at");
+  }
+
   function availableMode(mode) {
     return mode === "changes" && state.payload && !state.payload.diff ? "graph" : mode;
   }
@@ -290,8 +295,7 @@
   }
 
   function syncUrlHash(historyMode = "push") {
-    // history.pushState throws a SecurityError in a srcdoc iframe, so an embedded viewer never writes its hash.
-    if (EMBED || !state.booted || state.restoringHistory) return;
+    if (!state.booted || state.restoringHistory || review.closing) return;
     const params = new URLSearchParams();
     if (state.mode === "graph") {
       const gs = state.graph;
@@ -324,6 +328,7 @@
       if (st.selected) params.set("isel", interpretedHashRef(st.selected));
     } else if (state.mode === "changes" && state.changes.review) {
       params.set("review", state.changes.review);
+      if (state.changes.reviewAt) params.set("at", state.changes.reviewAt);
     }
     const qs = params.toString();
     const nextHash =
@@ -332,20 +337,31 @@
       state.lastSyncedHash = nextHash;
       return;
     }
+    state.lastSyncedHash = nextHash;
+    if (EMBED) {
+      replaceEmbedHash(nextHash);
+      postToParent("hash", { hash: nextHash, mode: historyMode });
+      return;
+    }
     const nextUrl = `${window.location.pathname}${window.location.search}${nextHash}`;
     if (historyMode === "replace") history.replaceState(history.state, "", nextUrl);
-    else history.pushState(params.has("review") ? { pushedReview: true } : null, "", nextUrl);
-    state.lastSyncedHash = nextHash;
+    else history.pushState(params.has("review") ? { reviewDepth: (history.state?.reviewDepth || 0) + 1 } : null, "", nextUrl);
   }
 
   function handleHistoryNavigation() {
+    if (review.closing) {
+      review.closing = false;
+      if (new URLSearchParams(splitUrlHash().query).has("review")) replaceUrlHash("#changes");
+      state.lastSyncedHash = window.location.hash;
+      return;
+    }
     if (window.location.hash === state.lastSyncedHash) return;
     const prevMode = state.mode;
     const prevGraphSig = graphLayoutSignature();
     state.lastSyncedHash = window.location.hash;
     const next = splitUrlHash();
     if (prevMode === "changes" && next.mode === "changes") {
-      state.changes.review = new URLSearchParams(next.query).get("review");
+      applyReviewQuery(next.query);
       renderReviewPopup();
       return;
     }
@@ -5778,6 +5794,7 @@
     ready: false,
     hash: "",
     queueOpen: true,
+    closing: false,
   };
 
   function postToReviewFrame(type, fields = {}) {
@@ -5802,27 +5819,25 @@
 
   function openReviewPopup(key) {
     state.changes.review = key;
+    state.changes.reviewAt = null;
     syncUrlHash();
     renderReviewPopup();
   }
 
-  function showReviewItem(index) {
-    state.changes.review = review.queue[index].key;
-    syncUrlHash("replace");
-    renderReviewPopup(true);
-  }
-
   function handleReviewClose() {
     if (!state.changes.review) return;
-    if (history.state?.pushedReview) {
-      history.back();
-      return;
-    }
+    const depth = history.state?.reviewDepth || 0;
     state.changes.review = null;
-    syncUrlHash("replace");
+    state.changes.reviewAt = null;
+    if (depth) {
+      review.closing = true;
+      history.go(-depth);
+    } else {
+      syncUrlHash("replace");
+    }
   }
 
-  function renderReviewPopup(renavigate = false) {
+  function renderReviewPopup() {
     const dialog = $("review-dialog");
     const key = state.changes.review;
     if (!key) {
@@ -5846,11 +5861,12 @@
     } else {
       review.index = index;
       review.current = queue[index];
-      if (renavigate || !shown) {
-        review.hash = review.current.hash;
-        review.visited.add(key);
-        if (review.ready) postToReviewFrame("navigate", { hash: review.hash });
-      }
+      review.visited.add(key);
+    }
+    const hash = state.changes.reviewAt || review.current.hash;
+    if (hash !== review.hash) {
+      review.hash = hash;
+      if (review.ready) postToReviewFrame("navigate", { hash });
     }
     renderReview();
     if (!review.frame) review.frame = createReviewFrame();
@@ -5884,7 +5900,7 @@
         button.classList.toggle("is-visited", review.visited.has(item.key));
         if (isCurrent) button.setAttribute("aria-current", "true");
         button.append(element("span", "review-item-label", item.label), element("span", "review-item-sub", item.sublabel));
-        button.addEventListener("click", () => showReviewItem(i));
+        button.addEventListener("click", () => openReviewPopup(item.key));
         const row = element("li");
         row.appendChild(button);
         return row;
@@ -5911,6 +5927,11 @@
       review.ready = true;
       $("review-loading").hidden = true;
       sendReviewPayload();
+    } else if (message.type === "codeviz:hash") {
+      review.hash = asText(message.hash);
+      if (!state.changes.review) return;
+      state.changes.reviewAt = review.hash === review.current.hash ? null : review.hash;
+      syncUrlHash(message.mode === "replace" ? "replace" : "push");
     } else if (message.type === "codeviz:close") {
       $("review-dialog").close();
     } else if (message.type === "codeviz:diff") {
@@ -5923,7 +5944,9 @@
     $("review-dialog").addEventListener("close", handleReviewClose);
     $("review-close").addEventListener("click", () => $("review-dialog").close());
     document.querySelectorAll("[data-review-nav]").forEach((btn) => {
-      btn.addEventListener("click", () => showReviewItem(reviewStepTarget(Number(btn.dataset.reviewNav))));
+      btn.addEventListener("click", () => {
+        openReviewPopup(review.queue[reviewStepTarget(Number(btn.dataset.reviewNav))].key);
+      });
     });
     $("review-queue-toggle").addEventListener("click", () => {
       review.queueOpen = !review.queueOpen;
@@ -5939,7 +5962,7 @@
     if (event.source !== window.parent) return;
     const message = asRecord(event.data);
     if (message.type === "codeviz:payload") receiveEmbedPayload(message);
-    else if (message.type === "codeviz:navigate") navigateEmbed(asText(message.hash));
+    else if (message.type === "codeviz:navigate") replaceEmbedHash(asText(message.hash));
   }
 
   // A fragment change inside an iframe adds an entry to the top page's history, so a pushed entry would
@@ -5954,7 +5977,11 @@
     state.rawPayload = message.payload;
     state.payload = normalizePayload(message.payload);
     if (state.booted) {
-      renderAll();
+      state.restoringHistory = true;
+      const gen = ++state.restoreGen;
+      Promise.resolve(renderAll()).finally(() => {
+        if (gen === state.restoreGen) state.restoringHistory = false;
+      });
       return;
     }
     state.lastSyncedHash = window.location.hash;
@@ -5962,16 +5989,6 @@
     Promise.resolve(renderAll()).finally(() => {
       state.booted = true;
     });
-  }
-
-  function navigateEmbed(hash) {
-    const before = window.location.hash;
-    replaceEmbedHash(hash);
-    if (window.location.hash !== before) return;
-    applyStateFromHash();
-    if (state.mode === "graph") viewports.graph.fitted = false;
-    renderTabCounts();
-    renderActiveMode(true);
   }
 
   function renderActiveMode(forceFit = false) {
