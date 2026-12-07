@@ -7,6 +7,7 @@
   const REFRESH_MS = 2000;
   const MODES = ["changes", "graph", "treemap", "sequence", "context", "dataflow", "domain", "state"];
   const INTERPRETED_MODES = ["context", "dataflow", "domain", "state"];
+  const DIAGRAM_MODES = ["changes", "sequence", ...INTERPRETED_MODES];
   const VIEW_MODE_LABELS = {
     sequence: "Execution sequence",
     context: "System context",
@@ -109,6 +110,7 @@
     lastSyncedHash: "",
     isStatic: Boolean(window.__CODEVIZ_STATIC_PAYLOAD__),
     noticeCollapsed: false,
+    diagramDiff: false,
     mode: "graph",
     graph: {
       query: "",
@@ -242,9 +244,10 @@
       state.interpreted[mode].hover = null;
     }
     applyReviewQuery(state.mode === "changes" ? rawQuery : "");
+    const params = new URLSearchParams(rawQuery);
+    if (DIAGRAM_MODES.includes(state.mode)) state.diagramDiff = params.get("b") === "1";
     if (!rawQuery) return;
 
-    const params = new URLSearchParams(rawQuery);
     const d = params.get("d");
     if (d && ["1", "2", "all", "auto"].includes(d)) gs.depth = d;
     if (params.has("drill")) gs.drillPath = params.get("drill") || "";
@@ -331,6 +334,7 @@
       params.set("review", state.changes.review);
       if (state.changes.reviewAt) params.set("at", state.changes.reviewAt);
     }
+    if (DIAGRAM_MODES.includes(state.mode) && showDiagramDiff()) params.set("b", "1");
     const qs = params.toString();
     const nextHash =
       state.mode === "graph" && !qs && !state.payload.diff ? "" : `#${state.mode}${qs ? `?${qs}` : ""}`;
@@ -352,23 +356,27 @@
   function handleHistoryNavigation() {
     if (review.closing) {
       review.closing = false;
-      if (new URLSearchParams(splitUrlHash().query).has("review")) replaceUrlHash("#changes");
+      if (window.location.hash !== changesHash()) replaceUrlHash(changesHash());
       state.lastSyncedHash = window.location.hash;
       return;
     }
     if (window.location.hash === state.lastSyncedHash) return;
     const prevMode = state.mode;
     const prevGraphSig = graphLayoutSignature();
+    const prevDiagram = state.diagramDiff;
     state.lastSyncedHash = window.location.hash;
     const next = splitUrlHash();
     if (prevMode === "changes" && next.mode === "changes") {
       applyReviewQuery(next.query);
+      state.diagramDiff = new URLSearchParams(next.query).get("b") === "1";
+      if (state.diagramDiff !== prevDiagram) renderDiagramDiffState();
       renderReviewPopup();
       return;
     }
     state.restoringHistory = true;
     const gen = ++state.restoreGen;
     applyStateFromHash();
+    if (state.diagramDiff !== prevDiagram) renderDiagramDiffState();
     if (prevMode === "changes") renderReviewPopup();
 
     if (
@@ -801,58 +809,135 @@
     };
   }
 
-  function normalizeNetworkViews(source, key, allowedKinds, fallbackTitle) {
-    return Array.isArray(source[key])
-      ? source[key].map((rawView, viewIndex) => {
-          const view = asRecord(rawView);
-          const ids = new Set();
-          const nodes = (Array.isArray(view.nodes) ? view.nodes : []).map((rawNode, idx) => {
-            const item = asRecord(rawNode);
-            const reqId = asText(item.id, `node-${idx + 1}`);
-            const id = ids.has(reqId) ? `${reqId}-${idx + 1}` : reqId;
-            ids.add(id);
-            const kind = allowedKinds.includes(asText(item.kind)) ? asText(item.kind) : allowedKinds[0];
-            const attributes = Array.isArray(item.attributes)
-              ? item.attributes.map((a) => asText(a).trim()).filter(Boolean)
-              : [];
-            return {
-              id,
-              kind,
-              label: asText(item.label, id),
-              description: asText(item.description),
-              attributes,
-              ...normalizeEvidence(item),
-            };
-          });
-          const knownIds = new Set(nodes.map((n) => n.id));
-          const relationships = (Array.isArray(view.relationships) ? view.relationships : [])
-            .map((rawRel, relIndex) => {
-              const item = asRecord(rawRel);
-              const src = asText(item.source);
-              const dst = asText(item.target);
-              return {
-                id: asText(item.id, `rel-${relIndex + 1}`),
-                source: src,
-                target: dst,
-                label: asText(item.label, "Relationship"),
-                sourceCardinality: asText(item.sourceCardinality),
-                targetCardinality: asText(item.targetCardinality),
-                valid: knownIds.has(src) && knownIds.has(dst),
-                ...normalizeEvidence(item),
-              };
-            })
-            .filter((r) => r.valid);
-          const name = asText(view.name, `${key}-${viewIndex + 1}`);
-          const requestedSystem = asText(view.system);
-          const system =
-            key === "contexts"
-              ? knownIds.has(requestedSystem)
-                ? requestedSystem
-                : nodes.find((n) => n.kind === "system")?.id || ""
-              : "";
-          return { name, title: asText(view.title, fallbackTitle), system, nodes, relationships };
+  function normalizeNetworkView(rawView, viewIndex, key, allowedKinds, fallbackTitle) {
+    const view = asRecord(rawView);
+    const ids = new Set();
+    const nodes = (Array.isArray(view.nodes) ? view.nodes : []).map((rawNode, idx) => {
+      const item = asRecord(rawNode);
+      const reqId = asText(item.id, `node-${idx + 1}`);
+      const id = ids.has(reqId) ? `${reqId}-${idx + 1}` : reqId;
+      ids.add(id);
+      const kind = allowedKinds.includes(asText(item.kind)) ? asText(item.kind) : allowedKinds[0];
+      const attributes = Array.isArray(item.attributes)
+        ? item.attributes.map((a) => asText(a).trim()).filter(Boolean)
+        : [];
+      return {
+        id,
+        kind,
+        label: asText(item.label, id),
+        description: asText(item.description),
+        attributes,
+        index: idx,
+        ...normalizeEvidence(item),
+      };
+    });
+    const knownIds = new Set(nodes.map((n) => n.id));
+    const relationships = (Array.isArray(view.relationships) ? view.relationships : [])
+      .map((rawRel, relIndex) => {
+        const item = asRecord(rawRel);
+        const src = asText(item.source);
+        const dst = asText(item.target);
+        return {
+          id: asText(item.id, `rel-${relIndex + 1}`),
+          source: src,
+          target: dst,
+          label: asText(item.label, "Relationship"),
+          sourceCardinality: asText(item.sourceCardinality),
+          targetCardinality: asText(item.targetCardinality),
+          valid: knownIds.has(src) && knownIds.has(dst),
+          index: relIndex,
+          ...normalizeEvidence(item),
+        };
+      })
+      .filter((r) => r.valid);
+    const name = asText(view.name, `${key}-${viewIndex + 1}`);
+    const requestedSystem = asText(view.system);
+    const system =
+      key === "contexts"
+        ? knownIds.has(requestedSystem)
+          ? requestedSystem
+          : nodes.find((n) => n.kind === "system")?.id || ""
+        : "";
+    return { name, title: asText(view.title, fallbackTitle), system, nodes, relationships };
+  }
+
+  function normalizeSequence(rawSeq, idx) {
+    const item = asRecord(rawSeq);
+    const steps = Array.isArray(item.steps)
+      ? item.steps.map((rawStep, index) => {
+          const s = asRecord(rawStep);
+          return {
+            source: asText(s.source, "?"),
+            target: asText(s.target, "?"),
+            label: asText(s.label, "Call"),
+            index,
+            ...normalizeEvidence(s),
+          };
         })
       : [];
+    return {
+      name: asText(item.name, `sequence-${idx + 1}`),
+      title: asText(item.title, asText(item.name, "Execution sequence")),
+      steps,
+    };
+  }
+
+  const NETWORK_VIEW_KINDS = {
+    contexts: [["person", "system"], "System context"],
+    dataflows: [["external", "process", "store"], "Data flow"],
+    domains: [["entity", "value"], "Domain model"],
+    states: [["initial", "state", "final"], "State machine"],
+  };
+  const VIEW_KEYS = ["sequences", ...Object.keys(NETWORK_VIEW_KINDS)];
+  const HISTORY_STATUSES = ["matched", "new", "removed", "unavailable"];
+
+  function normalizeView(key, rawView, index) {
+    return key === "sequences" ? normalizeSequence(rawView, index) : normalizeNetworkView(rawView, index, key, ...NETWORK_VIEW_KINDS[key]);
+  }
+
+  function normalizeHistory(rawHistory, key, index) {
+    const history = asRecord(rawHistory);
+    const status = asText(history.status);
+    if (!HISTORY_STATUSES.includes(status)) return null;
+    const pairs = asRecord(history.pairs);
+    const position = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+    const rows = (kind) =>
+      (Array.isArray(pairs[kind]) ? pairs[kind] : []).map((rawPair) => {
+        const pair = asRecord(rawPair);
+        return {
+          before: position(pair.before),
+          after: position(pair.after),
+          status: asText(pair.status, "same"),
+          fields: Array.isArray(pair.fields) ? pair.fields.map((field) => asText(field)) : [],
+          moved: Boolean(pair.moved),
+        };
+      });
+    return {
+      status,
+      reason: asText(history.reason),
+      viewFields: Array.isArray(history.viewFields) ? history.viewFields.map((field) => asText(field)) : [],
+      before: history.before && typeof history.before === "object" ? normalizeView(key, history.before, index) : null,
+      pairs: { nodes: rows("nodes"), relationships: rows("relationships"), steps: rows("steps") },
+    };
+  }
+
+  function normalizeViewList(source, key) {
+    return (Array.isArray(source[key]) ? source[key] : []).map((rawView, index) => ({
+      ...normalizeView(key, rawView, index),
+      history: normalizeHistory(asRecord(rawView).history, key, index),
+    }));
+  }
+
+  function normalizeRemovedViews(source, key) {
+    const list = asRecord(source.removedViews)[key];
+    return (Array.isArray(list) ? list : []).map((rawEntry, index) => {
+      const entry = asRecord(rawEntry);
+      return {
+        ...normalizeView(key, { name: entry.name, title: entry.title }, index),
+        history: normalizeHistory(entry.history, key, index),
+        removed: true,
+      };
+    });
   }
 
   function normalizePayload(raw) {
@@ -865,27 +950,6 @@
     };
     const baseRaw = source.base && typeof source.base === "object" ? source.base : null;
     const base = baseRaw ? { nodes: asRecord(baseRaw.nodes), edges: asRecord(baseRaw.edges) } : null;
-    const sequences = Array.isArray(source.sequences)
-      ? source.sequences.map((rawSeq, idx) => {
-          const item = asRecord(rawSeq);
-          const steps = Array.isArray(item.steps)
-            ? item.steps.map((rawStep) => {
-                const s = asRecord(rawStep);
-                return {
-                  source: asText(s.source, "?"),
-                  target: asText(s.target, "?"),
-                  label: asText(s.label, "Call"),
-                  ...normalizeEvidence(s),
-                };
-              })
-            : [];
-          return {
-            name: asText(item.name, `sequence-${idx + 1}`),
-            title: asText(item.title, asText(item.name, "Execution sequence")),
-            steps,
-          };
-        })
-      : [];
 
     return {
       projectName: asText(source.projectName),
@@ -900,11 +964,10 @@
       moduleDiffs: asRecord(source.moduleDiffs),
       moduleViews: asRecord(source.moduleViews),
       viewErrors: Array.isArray(source.viewErrors) ? source.viewErrors.map((v) => asText(v)) : [],
-      sequences,
-      contexts: normalizeNetworkViews(source, "contexts", ["person", "system"], "System context"),
-      dataflows: normalizeNetworkViews(source, "dataflows", ["external", "process", "store"], "Data flow"),
-      domains: normalizeNetworkViews(source, "domains", ["entity", "value"], "Domain model"),
-      states: normalizeNetworkViews(source, "states", ["initial", "state", "final"], "State machine"),
+      ...Object.fromEntries(VIEW_KEYS.map((key) => [key, normalizeViewList(source, key)])),
+      hasHistory: Boolean(source.removedViews && typeof source.removedViews === "object"),
+      removedViews: Object.fromEntries(VIEW_KEYS.map((key) => [key, normalizeRemovedViews(source, key)])),
+      historyNote: asText(source.historyNote),
     };
   }
 
@@ -1059,8 +1122,12 @@
     };
   }
 
+  function viewKey(mode) {
+    return mode === "sequence" ? "sequences" : INTERPRETED_CONFIG[mode].payloadKey;
+  }
+
   function viewsOfMode(payload, mode) {
-    return mode === "sequence" ? payload.sequences : payload[INTERPRETED_CONFIG[mode].payloadKey];
+    return payload[viewKey(mode)];
   }
 
   function viewItems(mode, view) {
@@ -1069,6 +1136,79 @@
       ...view.nodes.map((node) => ({ item: node, target: { type: "node", key: node.id } })),
       ...view.relationships.map((rel) => ({ item: rel, target: { type: "relationship", key: rel.id } })),
     ];
+  }
+
+  function mergeDiagramItems(pairs, afterItems, beforeItems, ghostId = null) {
+    const afterAt = new Map(afterItems.map((item) => [item.index, item]));
+    const beforeAt = new Map(beforeItems.map((item) => [item.index, item]));
+    const merged = [];
+    for (const pair of pairs) {
+      const after = pair.after === null ? null : afterAt.get(pair.after);
+      const before = pair.before === null ? null : beforeAt.get(pair.before) || null;
+      if (pair.after !== null && !after) continue;
+      if (!after && !before) continue;
+      const item = after || (ghostId ? { ...before, id: ghostId(before) } : before);
+      merged.push({
+        ...item,
+        diagram: { status: pair.status, fields: pair.fields, moved: pair.moved, before: after ? before : null, after: pair.after },
+      });
+    }
+    return merged;
+  }
+
+  const diagramViewCache = new WeakMap();
+
+  function diagramView(mode, view) {
+    let merged = diagramViewCache.get(view);
+    if (merged) return merged;
+    const history = view.history;
+    merged = { ...view, diagramMode: true, titleBefore: null };
+    if (history && history.status !== "unavailable") {
+      const before = history.before || normalizeView(viewKey(mode), {}, 0);
+      merged.titleBefore = history.viewFields.includes("title") ? before.title : null;
+      if (mode === "sequence") {
+        merged.steps = mergeDiagramItems(history.pairs.steps, view.steps, before.steps);
+      } else {
+        merged.nodes = mergeDiagramItems(history.pairs.nodes, view.nodes, before.nodes);
+        const ids = new Set(merged.nodes.map((node) => node.id));
+        merged.relationships = mergeDiagramItems(
+          history.pairs.relationships,
+          view.relationships,
+          before.relationships,
+          (rel) => `rel-removed-${rel.index + 1}`
+        ).filter((rel) => ids.has(rel.source) && ids.has(rel.target));
+        if (view.removed) merged.system = before.system;
+      }
+    }
+    diagramViewCache.set(view, merged);
+    return merged;
+  }
+
+  function showDiagramDiff() {
+    return state.diagramDiff && Boolean(state.model?.changes?.diagram.ready);
+  }
+
+  function viewList(mode) {
+    const key = viewKey(mode);
+    const current = state.payload?.[key] || [];
+    return showDiagramDiff() ? [...current, ...state.payload.removedViews[key]] : current;
+  }
+
+  function shownView(mode, name) {
+    const view = viewList(mode).find((v) => v.name === name) || null;
+    return view && showDiagramDiff() ? diagramView(mode, view) : view;
+  }
+
+  function viewLabel(view) {
+    return view.removed ? `${view.title} (removed)` : view.title;
+  }
+
+  function markOf(view, item) {
+    if (!view.diagramMode) return changeMark(item);
+    const change = item.diagram;
+    if (!change) return { key: "plain", module: false };
+    if (change.status === "same") return change.moved ? { key: "moved", module: false } : null;
+    return { key: `diagram-${change.status}`, module: false, moved: change.moved };
   }
 
   const MARKS = {
@@ -1109,6 +1249,31 @@
       diff: true,
       legend: { changes: "Unchanged", graph: "Unchanged (dimmed)", view: "Unchanged", sequence: "Unchanged" },
     },
+    "diagram-added": {
+      cls: "mk-added",
+      glyph: "+",
+      diagram: true,
+      legend: { changes: "+ Added to diagram", view: "+ Added to diagram", sequence: "+ Added to diagram" },
+    },
+    "diagram-modified": {
+      cls: "mk-modified",
+      glyph: "~",
+      diagram: true,
+      legend: { changes: "~ Changed in diagram", view: "~ Changed in diagram", sequence: "~ Changed in diagram" },
+    },
+    "diagram-removed": {
+      cls: "mk-removed mk-ghost",
+      glyph: "−",
+      diagram: true,
+      legend: { changes: "− Removed from diagram", view: "− Removed from diagram", sequence: "− Removed from diagram" },
+    },
+    moved: { cls: "mk-moved", glyph: "↕", diagram: true, legend: { changes: "↕ Moved step", sequence: "↕ Moved step" } },
+    "diagram-same": {
+      cls: "mk-same",
+      diagram: true,
+      legend: { changes: "Unchanged in diagram", view: "Unchanged in diagram", sequence: "Unchanged in diagram" },
+    },
+    plain: { cls: "", legend: {} },
     import: { cls: "", sample: "edge", legend: { graph: "Import" } },
     step: { cls: "", legend: { sequence: "Call step" } },
     typeonly: { cls: "mk-typeonly", sample: "edge", legend: { graph: "TYPE_CHECKING" } },
@@ -1148,7 +1313,9 @@
 
   function markGlyph(mark, item) {
     if (mark.key === "indirect") return `${MARKS.indirect.glyph} via ${item.impacts.length}`;
-    return mark.module ? `${MARKS[mark.key].glyph} mod` : MARKS[mark.key].glyph;
+    const glyph = MARKS[mark.key].glyph || "";
+    if (mark.moved) return `${glyph} ${MARKS.moved.glyph}`;
+    return mark.module ? `${glyph} mod` : glyph;
   }
 
   function legendLabel(row, screen) {
@@ -1195,12 +1362,15 @@
   }
 
   function renderLegends() {
+    const diagram = showDiagramDiff();
     for (const box of document.querySelectorAll("[data-legend]")) {
       const screen = box.dataset.legend;
       const entries = [];
+      const diagramScreen = diagram && screen !== "graph";
       for (const [key, row] of Object.entries(MARKS)) {
         const label = legendLabel(row, screen);
         if (!label || (row.diff && !state.model.compare)) continue;
+        if (diagramScreen ? row.diff : row.diagram) continue;
         const entry = element("span", "legend-entry");
         if (row.title) entry.title = row.title;
         entry.append(legendSample(screen, key, row), element("span", "legend-label", label));
@@ -1216,10 +1386,64 @@
     for (const panel of document.querySelectorAll(".legend-panel")) panel.hidden = !open;
   }
 
-  function viewItemHash(mode, name, target) {
+  function changesHash() {
+    return showDiagramDiff() ? "#changes?b=1" : "#changes";
+  }
+
+  function renderDiagramToggles() {
+    const visible = Boolean(state.payload?.diff && state.payload.hasHistory);
+    const ready = Boolean(state.model?.changes?.diagram.ready);
+    const note = visible && !ready ? state.payload.historyNote : "";
+    for (const btn of document.querySelectorAll("[data-diagram-toggle]")) {
+      btn.hidden = !visible;
+      btn.disabled = !ready;
+      btn.title = note || "Draw each saved diagram against its version at the base";
+      btn.setAttribute("aria-pressed", String(showDiagramDiff()));
+    }
+    const noteEl = $("changes-diagram-note");
+    noteEl.hidden = !note;
+    noteEl.textContent = note;
+  }
+
+  function renderDiagramDiffState() {
+    if (!state.model) return;
+    renderDiagramToggles();
+    renderLegends();
+    renderTabCounts();
+    if (state.mode === "changes" && state.model.changes) {
+      renderChangesSummary(state.model.changes);
+      renderChangesViews(state.model.changes);
+    }
+  }
+
+  function storedStepIndex(step) {
+    return step.diagram ? step.diagram.after : step.index;
+  }
+
+  function setDiagramDiff(on) {
+    const step = shownView("sequence", state.sequence.name)?.steps[state.sequence.step];
+    const stepIndex = step ? storedStepIndex(step) : null;
+    state.diagramDiff = on;
+    const steps = shownView("sequence", state.sequence.name)?.steps || [];
+    const nextStep = stepIndex === null ? -1 : steps.findIndex((s) => storedStepIndex(s) === stepIndex);
+    state.sequence.step = nextStep >= 0 ? nextStep : null;
+    for (const mode of INTERPRETED_MODES) {
+      const st = state.interpreted[mode];
+      const view = shownView(mode, st.name);
+      const kept =
+        view && st.selected && viewItems(mode, view).some(({ target }) => target.type === st.selected.type && target.key === st.selected.key);
+      st.selected = kept ? st.selected : null;
+      st.hover = null;
+    }
+    renderDiagramDiffState();
+    renderActiveMode(true);
+  }
+
+  function viewItemHash(mode, name, target, diagram = false) {
     const params = new URLSearchParams({ v: name });
-    if (mode === "sequence") params.set("step", String(target.step));
-    else params.set("isel", interpretedHashRef(target));
+    if (target && mode === "sequence") params.set("step", String(target.step));
+    else if (target) params.set("isel", interpretedHashRef(target));
+    if (diagram) params.set("b", "1");
     return `#${mode}?${params}`;
   }
 
@@ -1285,6 +1509,7 @@
         viewModes.indexOf(a.mode) - viewModes.indexOf(b.mode) ||
         a.name.localeCompare(b.name, "en")
     );
+    const diagram = deriveDiagramChanges(payload, viewModes);
 
     const modules = nodes
       .filter((node) => node.status !== "same")
@@ -1314,7 +1539,61 @@
       })
       .sort((a, b) => a.folder.localeCompare(b.folder, "en") || a.name.localeCompare(b.name, "en"));
 
-    return { cards, quiet, viewCount, modules };
+    return { cards, quiet, viewCount, modules, diagram };
+  }
+
+  function diagramCard(mode, view) {
+    const merged = diagramView(mode, view);
+    const items = viewItems(mode, merged);
+    const cells = items.map(({ item, target }) => ({ label: asText(item.label), target, mark: markOf(merged, item) }));
+    const counts = { added: 0, modified: 0, removed: 0, moved: 0 };
+    for (const { item } of items) {
+      if (item.diagram.status in counts) counts[item.diagram.status] += 1;
+      if (item.diagram.moved) counts.moved += 1;
+    }
+    const total = counts.added + counts.modified + counts.removed + counts.moved;
+    const status = view.history.status;
+    if (status === "matched" && !total && merged.titleBefore === null) return null;
+    const first = cells.find((cell) => cell.mark);
+    return {
+      key: `view:${mode}:${view.name}`,
+      mode,
+      name: view.name,
+      title: view.title,
+      status,
+      titleBefore: merged.titleBefore,
+      cells,
+      counts,
+      total,
+      hash: viewItemHash(mode, view.name, first?.target || null, true),
+    };
+  }
+
+  function deriveDiagramChanges(payload, viewModes) {
+    const result = { ready: false, cards: [], quiet: [], unavailable: [] };
+    for (const mode of viewModes) {
+      let quietCount = 0;
+      let unavailableCount = 0;
+      for (const view of [...viewsOfMode(payload, mode), ...payload.removedViews[viewKey(mode)]]) {
+        if (!view.history || view.history.status === "unavailable") {
+          unavailableCount += 1;
+          continue;
+        }
+        result.ready = true;
+        const card = diagramCard(mode, view);
+        if (card) result.cards.push(card);
+        else quietCount += 1;
+      }
+      if (quietCount) result.quiet.push({ mode, count: quietCount });
+      if (unavailableCount) result.unavailable.push({ mode, count: unavailableCount });
+    }
+    result.cards.sort(
+      (a, b) =>
+        b.total - a.total ||
+        viewModes.indexOf(a.mode) - viewModes.indexOf(b.mode) ||
+        a.name.localeCompare(b.name, "en")
+    );
+    return result;
   }
 
   const initialDocumentTitle = document.title;
@@ -1393,16 +1672,19 @@
       domain: state.payload?.domains.length || 0,
       state: state.payload?.states.length || 0,
     };
-    const cards = state.model?.changes?.cards || [];
+    const diagram = showDiagramDiff();
+    const cards = (diagram ? state.model.changes.diagram.cards : state.model?.changes?.cards) || [];
     document.querySelectorAll(".mode-tab").forEach((tab) => {
       const mode = tab.dataset.mode;
       const dot = tab.querySelector(".tab-change");
       if (dot) {
         const ofMode = cards.filter((card) => card.mode === mode);
-        const level = ofMode.some((card) => card.direct) ? "direct" : ofMode.length ? "indirect" : "";
+        const level = ofMode.some((card) => diagram || card.direct) ? "direct" : ofMode.length ? "indirect" : "";
         dot.className = `tab-change${level ? ` is-${level}` : ""}`;
         dot.hidden = !level;
-        dot.title = level === "direct" ? "Changed in this diff" : level === "indirect" ? "Reached through imports" : "";
+        dot.title = diagram
+          ? level ? "Diagram changed since the base" : ""
+          : level === "direct" ? "Changed in this diff" : level === "indirect" ? "Reached through imports" : "";
       }
       const count = counts[mode] || 0;
       $(`${mode}-tab-count`).textContent = count.toLocaleString();
@@ -2046,10 +2328,12 @@
     active: ["#63d8d3", "solid"],
     out: ["#dce8f5", "solid"],
     incoming: ["#aa9cff", "solid"],
+    moved: ["#aa9cff", "solid"],
   };
 
   function arrowFor(key) {
-    return key && key in ARROWS ? key : "normal";
+    const name = key?.startsWith("diagram-") ? key.slice("diagram-".length) : key;
+    return name && name in ARROWS ? name : "normal";
   }
 
   function arrowPath(shape, color) {
@@ -4586,6 +4870,63 @@
     if (actions.childElementCount) box.appendChild(actions);
   }
 
+  const DIAGRAM_STATUS_LABEL = {
+    added: "Added to diagram",
+    modified: "Changed in diagram",
+    removed: "Removed from diagram",
+    same: "Unchanged in diagram",
+  };
+  const DIAGRAM_FIELD_LABEL = {
+    label: "Label",
+    kind: "Kind",
+    description: "Description",
+    sourceCardinality: "Source cardinality",
+    targetCardinality: "Target cardinality",
+  };
+
+  function appendFieldChange(list, label, oldText, newText) {
+    const row = element("div", "diagram-field");
+    row.append(
+      element("div", "detail-label", label),
+      element("span", "diagram-old", oldText || "none"),
+      element("span", "diagram-arrow", "→"),
+      element("span", "diagram-new", newText || "none")
+    );
+    list.appendChild(row);
+  }
+
+  function appendDiagramBlock(box, rec, focal) {
+    const change = rec.diagram;
+    if (!change) return;
+    box.appendChild(element("div", "inspector-rule"));
+    box.appendChild(element("div", "detail-label", "Diagram change"));
+    if (!change.moved || change.status !== "same") {
+      box.appendChild(element("span", `change-pill ${change.status}`, DIAGRAM_STATUS_LABEL[change.status] || change.status));
+    }
+    if (change.moved) box.appendChild(element("span", "change-pill moved", `${MARKS.moved.glyph} Moved in the step order`));
+    const before = change.before;
+    if (!before || !change.fields.length) return;
+    const list = element("div", "diagram-fields");
+    for (const field of change.fields) {
+      if (field === "attributes") {
+        const row = element("div", "diagram-field");
+        row.appendChild(element("div", "detail-label", "Attributes"));
+        for (const attr of before.attributes.filter((a) => !rec.attributes.includes(a))) {
+          row.appendChild(element("div", "diagram-attr is-removed", `− ${attr}`));
+        }
+        for (const attr of rec.attributes.filter((a) => !before.attributes.includes(a))) {
+          row.appendChild(element("div", "diagram-attr is-added", `+ ${attr}`));
+        }
+        list.appendChild(row);
+      } else if (field === "focal") {
+        appendFieldChange(list, "Focal system", focal ? "no" : "yes", focal ? "yes" : "no");
+      } else {
+        appendFieldChange(list, DIAGRAM_FIELD_LABEL[field] || field, asText(before[field]), asText(rec[field]));
+      }
+    }
+    box.appendChild(list);
+  }
+
   function drawEvidencePanel(root, itemRecord, viewNodes, isPreview = false) {
     const box = element("div");
     const isNode = itemRecord.isNode;
@@ -4615,6 +4956,7 @@
       box.appendChild(element("div", "detail-label", "Attributes"));
       box.appendChild(element("div", "doc-block", rec.attributes.join("\n")));
     }
+    appendDiagramBlock(box, rec, Boolean(itemRecord.focal));
     if (rec.stale) {
       const reason =
         { missing: "Evidence removed (missing)", unparsed: "Evidence unknown (file does not parse)" }[rec.staleReason] ||
@@ -4624,7 +4966,8 @@
     appendChangeBlock(box, rec);
     box.appendChild(element("div", "inspector-rule"));
     box.appendChild(element("div", "detail-label", "Evidence location"));
-    const loc = [rec.path, rec.symbol, rec.line ? `L${rec.line}` : ""].filter(Boolean).join(" · ");
+    const savedLine = rec.diagram?.status === "removed" ? "saved " : "";
+    const loc = [rec.path, rec.symbol, rec.line ? `${savedLine}L${rec.line}` : ""].filter(Boolean).join(" · ");
     box.appendChild(element("div", `doc-block${loc ? "" : " empty"}`, loc || "No source location"));
 
     const jumpBtn = makeJumpToGraphButton(rec.path);
@@ -4658,8 +5001,7 @@
   function renderInterpretedInspector(mode) {
     const cfg = INTERPRETED_CONFIG[mode];
     const st = state.interpreted[mode];
-    const views = state.payload?.[cfg.payloadKey] || [];
-    const view = views.find((v) => v.name === st.name) || null;
+    const view = shownView(mode, st.name);
     const root = $(`${mode}-inspector`);
     const item = st.selected || st.hover;
     const isPreview = !st.selected && Boolean(st.hover);
@@ -4675,11 +5017,9 @@
       root.replaceChildren(element("div", "empty-copy", "Item not found."));
       return;
     }
-    const kindLabel =
-      mode === "context" && record.id === view.system
-        ? cfg.kinds.focal
-        : cfg.kinds[record.kind] || asText(record.kind).toUpperCase();
-    drawEvidencePanel(root, { isNode, record, kindLabel }, view.nodes, isPreview);
+    const focal = mode === "context" && record.id === view.system;
+    const kindLabel = focal ? cfg.kinds.focal : cfg.kinds[record.kind] || asText(record.kind).toUpperCase();
+    drawEvidencePanel(root, { isNode, record, kindLabel, focal }, view.nodes, isPreview);
   }
 
   function syncViewSelector(mode, views, emptyText) {
@@ -4690,7 +5030,7 @@
       if (labelEl) labelEl.hidden = true;
       if (select) select.hidden = true;
       if (singleEl) {
-        singleEl.textContent = views[0].title;
+        singleEl.textContent = viewLabel(views[0]);
         singleEl.hidden = false;
       }
       return;
@@ -4709,7 +5049,7 @@
     const cfg = INTERPRETED_CONFIG[mode];
     const st = state.interpreted[mode];
     const select = $(`${mode}-select`);
-    const views = state.payload?.[cfg.payloadKey] || [];
+    const views = viewList(mode);
     select.replaceChildren();
     if (!views.length) {
       const opt = element("option", "", cfg.emptyText);
@@ -4722,7 +5062,7 @@
     }
     select.disabled = false;
     for (const view of views) {
-      const opt = element("option", "", view.title);
+      const opt = element("option", "", viewLabel(view));
       opt.value = view.name;
       select.appendChild(opt);
     }
@@ -4730,7 +5070,34 @@
     select.value = st.name;
     syncViewSelector(mode, views, cfg.emptyText);
     if (state.mode === mode) syncUrlHash();
-    return views.find((v) => v.name === st.name) || null;
+    return shownView(mode, st.name);
+  }
+
+  const DIAGRAM_BANNERS = {
+    removed: "Removed since the base: this diagram existed at the base and is gone now.",
+    new: "New since the base: every item in this diagram was added after the base.",
+    "no-snapshot": "No saved diagram matches the base, so this is the current diagram with no diagram changes marked.",
+    "no-base-commit": "The base is before the first commit, so there is no earlier diagram to compare.",
+  };
+
+  function renderViewBanner(mode, view) {
+    const banner = $(`${mode}-banner`);
+    let kind = "";
+    let text = "";
+    if (view?.diagramMode) {
+      const history = view.history;
+      if (view.removed) kind = "removed";
+      else if (history?.status === "new") kind = "new";
+      else if (history?.status !== "matched") kind = history?.reason === "no-base-commit" ? "no-base-commit" : "no-snapshot";
+      text = DIAGRAM_BANNERS[kind] || "";
+      if (!kind && view.titleBefore !== null) {
+        kind = "title";
+        text = `Title changed: ${view.titleBefore} → ${view.title}`;
+      }
+    }
+    banner.hidden = !text;
+    banner.dataset.kind = kind;
+    banner.textContent = text;
   }
 
   async function renderInterpretedMode(mode, forceFit = false) {
@@ -4741,6 +5108,7 @@
     const empty = $(`${mode}-empty`);
     const summary = $(`${mode}-summary`);
     const gen = ++st.renderGen;
+    renderViewBanner(mode, view);
 
     if (!view) {
       svg.replaceChildren();
@@ -4779,7 +5147,7 @@
         ? "RIGHT"
         : cfg.direction;
 
-    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}`;
+    const layoutCacheKey = `i|${state.modelVersion}|${mode}|${view.name}|${layoutDirection}|${view.diagramMode ? "b" : "a"}`;
     let laidOut = elkCacheGet(layoutCacheKey);
     if (!laidOut) {
       laidOut = await runElkLayout({
@@ -4853,7 +5221,7 @@
       const isSelected =
         (st.selected?.type === "relationship" && st.selected.key === rel.id) ||
         (st.hover?.type === "relationship" && st.hover.key === rel.id);
-      const mark = changeMark(rel);
+      const mark = markOf(view, rel);
 
       const g = svgElement("g", {
         class: `i-edge ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
@@ -4894,7 +5262,8 @@
             "text-anchor": "middle",
           });
         });
-        if (mark) appendTag(g, lx + 6, ly - 8, markGlyph(mark, rel));
+        const glyph = mark && markGlyph(mark, rel);
+        if (glyph) appendTag(g, lx + 6, ly - 8, glyph);
         if (rel.stale) appendTag(g, lx + lbl.width - 6, ly - 8, MARKS.stale.short, MARKS.stale.tag, "end");
       }
 
@@ -4930,7 +5299,7 @@
         (st.selected?.type === "node" && st.selected.key === node.id) ||
         (st.hover?.type === "node" && st.hover.key === node.id);
 
-      const mark = changeMark(node);
+      const mark = markOf(view, node);
       const g = svgElement("g", {
         class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""} ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
         transform: `translate(${pos.x + offsetX}, ${pos.y + offsetY})`,
@@ -5012,14 +5381,16 @@
           descLines.forEach((line, idx) => svgText(g, 14, bodyTop + 10 + idx * 14, line, "i-node-desc"));
         }
       }
-      if (mark) appendTag(g, 10, -8, markGlyph(mark, node));
+      const glyph = mark && markGlyph(mark, node);
+      if (glyph) appendTag(g, 10, -8, glyph);
       nodeLayer.appendChild(g);
     }
 
     scene.append(edgeLayer, nodeLayer);
     svg.appendChild(scene);
     viewports[mode].setScene(scene, totalW, totalH, forceFit);
-    summary.textContent = `${view.title} · ${plural(view.nodes.length, "element")} · ${plural(view.relationships.length, "relationship")}`;
+    const present = (item) => view.removed || item.diagram?.status !== "removed";
+    summary.textContent = `${view.title} · ${plural(view.nodes.filter(present).length, "element")} · ${plural(view.relationships.filter(present).length, "relationship")}`;
     renderInterpretedInspector(mode);
   }
 
@@ -5109,9 +5480,28 @@
     );
   }
 
+  function stepNumber(step, idx) {
+    if (!step.diagram) return String(idx + 1);
+    return step.diagram.after === null ? "" : String(step.diagram.after + 1);
+  }
+
+  function actorClasses(sequence) {
+    const classes = new Map();
+    if (!sequence.steps.some((step) => step.diagram)) return classes;
+    const now = new Set();
+    const then = new Set();
+    for (const step of sequence.steps) {
+      if (step.diagram.status !== "removed") now.add(step.source).add(step.target);
+      if (step.diagram.status !== "added") then.add(step.source).add(step.target);
+    }
+    for (const actor of then) if (!now.has(actor)) classes.set(actor, ` ${MARKS["diagram-removed"].cls}`);
+    for (const actor of now) if (!then.has(actor)) classes.set(actor, ` ${MARKS["diagram-added"].cls}`);
+    return classes;
+  }
+
   function renderSequence(forceFit = false) {
     const select = $("sequence-select");
-    const list = state.payload?.sequences || [];
+    const list = viewList("sequence");
     select.replaceChildren();
     if (!list.length) {
       const opt = element("option", "", "No sequences");
@@ -5122,7 +5512,7 @@
     } else {
       select.disabled = false;
       for (const s of list) {
-        const opt = element("option", "", s.title);
+        const opt = element("option", "", viewLabel(s));
         opt.value = s.name;
         select.appendChild(opt);
       }
@@ -5131,11 +5521,12 @@
     }
     syncViewSelector("sequence", list, "No sequences");
 
-    const sequence = list.find((s) => s.name === state.sequence.name) || null;
+    const sequence = shownView("sequence", state.sequence.name);
     const svg = $("sequence-svg");
     const stepList = $("step-list");
     svg.replaceChildren();
     stepList.replaceChildren();
+    renderViewBanner("sequence", sequence);
 
     if (!sequence) {
       $("sequence-empty").hidden = false;
@@ -5179,11 +5570,13 @@
     svg.appendChild(makeMarkerDefs("seq"));
     const scene = svgElement("g", { class: "canvas-scene" });
 
+    const actorClass = actorClasses(sequence);
     for (const actor of actors) {
       const x = positions.get(actor);
-      scene.appendChild(svgElement("line", { x1: x, y1: 72, x2: x, y2: totalH - 20, class: "lifeline" }));
-      scene.appendChild(svgElement("rect", { x: x - 82, y: 24, width: 164, height: 42, rx: 6, class: "actor-box" }));
-      svgText(scene, x, 49, truncate(actor, 22), "actor-label", { "text-anchor": "middle" });
+      const cls = actorClass.get(actor) || "";
+      scene.appendChild(svgElement("line", { x1: x, y1: 72, x2: x, y2: totalH - 20, class: `lifeline${cls}` }));
+      scene.appendChild(svgElement("rect", { x: x - 82, y: 24, width: 164, height: 42, rx: 6, class: `actor-box${cls}` }));
+      svgText(scene, x, 49, truncate(actor, 22), `actor-label${cls}`, { "text-anchor": "middle" });
     }
 
     sequence.steps.forEach((step, idx) => {
@@ -5195,7 +5588,8 @@
         ? `M ${x1} ${y} C ${x1 + 78} ${y - 24}, ${x1 + 78} ${y + 24}, ${x1} ${y + 34}`
         : `M ${x1} ${y} L ${x2} ${y}`;
       const isSelected = state.sequence.step === idx;
-      const mark = changeMark(step);
+      const mark = markOf(sequence, step);
+      const number = stepNumber(step, idx);
 
       const g = svgElement("g", {
         class: `sequence-step ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
@@ -5208,7 +5602,7 @@
           class: "sequence-hit",
           tabindex: "0",
           role: "button",
-          "aria-label": `Step ${idx + 1}: ${step.label}`,
+          "aria-label": `${number ? `Step ${number}` : "Removed step"}: ${step.label}`,
         })
       );
       const arrow = svgElement("path", { d, class: "sequence-arrow", "data-arrow": arrowFor(mark?.key) });
@@ -5217,8 +5611,9 @@
       const labelX = isSelf ? x1 + 66 : (x1 + x2) / 2;
       const anchor = { "text-anchor": isSelf ? "start" : "middle" };
       const label = svgText(g, labelX, isSelf ? y + 4 : y - 10, "", "sequence-label", anchor);
-      if (mark) label.appendChild(svgElement("tspan", { class: "mk-glyph" })).textContent = `${markGlyph(mark, step)} `;
-      label.append(`${idx + 1}. ${truncate(step.label, isSelf ? 30 : 38)}`);
+      const glyph = mark && markGlyph(mark, step);
+      if (glyph) label.appendChild(svgElement("tspan", { class: "mk-glyph" })).textContent = `${glyph} `;
+      label.append(`${number ? `${number}. ` : ""}${truncate(step.label, isSelf ? 30 : 38)}`);
       if (step.stale) label.appendChild(svgElement("tspan", { class: "stale-glyph" })).textContent = ` ${MARKS.stale.glyph}`;
       svgText(g, labelX, isSelf ? y + 20 : y + 17, truncate(step.symbol || step.path, isSelf ? 30 : 36), "sequence-path", anchor);
       scene.appendChild(g);
@@ -5227,9 +5622,8 @@
       btn.type = "button";
       btn.dataset.stepIndex = String(idx);
       btn.setAttribute("aria-current", String(isSelected));
-      btn.appendChild(
-        element("span", "step-number", `${String(idx + 1).padStart(2, "0")}  ${step.source} → ${step.target}`)
-      );
+      const listNumber = number ? number.padStart(2, "0") : "––";
+      btn.appendChild(element("span", "step-number", `${listNumber}  ${step.source} → ${step.target}`));
       btn.appendChild(element("span", "step-label", `${step.label}${step.stale ? " · evidence changed" : ""}`));
       btn.appendChild(
         element(
@@ -5243,14 +5637,15 @@
 
     svg.appendChild(scene);
     viewports.sequence.setScene(scene, totalW, totalH, forceFit);
-    $("sequence-summary").textContent = `${sequence.title} · ${plural(sequence.steps.length, "step")} · ${plural(actors.length, "participant")}`;
+    const shownSteps = sequence.removed ? sequence.steps : sequence.steps.filter((step) => step.diagram?.status !== "removed");
+    const shownActors = new Set(shownSteps.flatMap((step) => [step.source, step.target]));
+    $("sequence-summary").textContent = `${sequence.title} · ${plural(shownSteps.length, "step")} · ${plural(shownActors.size, "participant")}`;
     renderSequenceDetail(sequence);
     if (state.mode === "sequence") syncUrlHash();
   }
 
   function updateSequenceSelection(scrollIntoView = false) {
-    const list = state.payload?.sequences || [];
-    const sequence = list.find((s) => s.name === state.sequence.name) || null;
+    const sequence = shownView("sequence", state.sequence.name);
     const svg = $("sequence-svg");
     const stepList = $("step-list");
     for (const el of svg.querySelectorAll(".sequence-step")) {
@@ -5735,11 +6130,15 @@
     }));
   }
 
+  const DIAGRAM_VIEW_STATUS = { new: "New view", removed: "Removed view" };
+
   function changesViewQueue() {
-    return (state.model?.changes?.cards || []).map((card) => ({
+    const diagram = showDiagramDiff();
+    const cards = (diagram ? state.model.changes.diagram.cards : state.model?.changes?.cards) || [];
+    return cards.map((card) => ({
       key: card.key,
       label: card.title,
-      sublabel: VIEW_MODE_LABELS[card.mode],
+      sublabel: [VIEW_MODE_LABELS[card.mode], diagram ? DIAGRAM_VIEW_STATUS[card.status] : ""].filter(Boolean).join(" · "),
       hash: card.hash,
     }));
   }
@@ -5764,7 +6163,13 @@
       element("span", "removed", `−${counts.removed}`)
     );
     const parts = [element("span", "changes-summary-base", state.payload.baseLabel), modules];
-    if (model.viewCount) {
+    if (showDiagramDiff()) {
+      const listed = model.modules.filter((entry) => state.changes.mergeTests || !entry.isTest);
+      parts.push(
+        element("span", "", `${plural(model.diagram.cards.length, "diagram")} changed since the base`),
+        element("span", "", `${listed.filter((entry) => entry.unreached).length} unreached`)
+      );
+    } else if (model.viewCount) {
       const listed = model.modules.filter((entry) => state.changes.mergeTests || !entry.isTest);
       parts.push(
         element("span", "", `${plural(directViews, "view")} directly affected`),
@@ -5775,42 +6180,77 @@
     $("changes-summary").replaceChildren(...parts);
   }
 
+  function cellTitle(cell) {
+    if (!cell.mark) return cell.label;
+    if (cell.mark.key === "moved") return `${cell.label} · Moved in the step order`;
+    if (MARKS[cell.mark.key].diagram) {
+      const status = DIAGRAM_STATUS_LABEL[cell.mark.key.slice("diagram-".length)];
+      return `${cell.label} · ${status}${cell.mark.moved ? " · moved" : ""}`;
+    }
+    return `${cell.label} · ${cell.mark.key}${cell.mark.module ? " · whole module" : ""}`;
+  }
+
+  function diagramCardHead(card) {
+    const head = element("span", "changes-card-head");
+    const counts = element("span", "changes-card-counts");
+    counts.title = "Diagram items added, changed, removed";
+    counts.append(
+      element("span", "added", `+${card.counts.added}`),
+      element("span", "modified", `~${card.counts.modified}`),
+      element("span", "removed", `−${card.counts.removed}`)
+    );
+    if (card.counts.moved) counts.appendChild(element("span", "moved", `${MARKS.moved.glyph}${card.counts.moved}`));
+    head.append(element("span", "changes-card-kind", VIEW_MODE_LABELS[card.mode]), counts);
+    return head;
+  }
+
+  function diagramCardSummary(card) {
+    const notes = [DIAGRAM_VIEW_STATUS[card.status], card.titleBefore !== null ? `Title was ${card.titleBefore}` : ""];
+    return element("span", "changes-card-summary", notes.filter(Boolean).join(" · ") || "Diagram changed");
+  }
+
   function renderChangesViews(model) {
     const box = $("changes-views");
     box.replaceChildren();
-    if (!model.viewCount) {
+    const diagram = showDiagramDiff();
+    if (!model.viewCount && !diagram) {
       const empty = element("p", "changes-note", "No interpreted views. Create them with ");
       empty.append(element("code", "", "codeviz init"), ".");
       box.appendChild(empty);
       return;
     }
-    if (model.cards.length) {
+    const cards = diagram ? model.diagram.cards : model.cards;
+    if (cards.length) {
       const grid = element("div", "changes-cards");
-      for (const card of model.cards) {
+      for (const card of cards) {
         const button = element("button", "changes-card");
         button.type = "button";
         const strip = element("span", "changes-strip");
         for (const cell of card.cells) {
           const mark = element("span", `changes-cell ${markClass(cell.mark)}`);
-          mark.title = cell.mark
-            ? `${cell.label} · ${cell.mark.key}${cell.mark.module ? " · whole module" : ""}`
-            : cell.label;
+          mark.title = cellTitle(cell);
           strip.appendChild(mark);
         }
         button.append(
-          element("span", "changes-card-kind", VIEW_MODE_LABELS[card.mode]),
+          diagram ? diagramCardHead(card) : element("span", "changes-card-kind", VIEW_MODE_LABELS[card.mode]),
           element("span", "changes-card-title", card.title),
           strip,
-          element("span", "changes-card-summary", `${card.direct} direct · ${card.indirect} indirect`)
+          diagram
+            ? diagramCardSummary(card)
+            : element("span", "changes-card-summary", `${card.direct} direct · ${card.indirect} indirect`)
         );
         button.addEventListener("click", () => openReviewPopup(card.key));
         grid.appendChild(button);
       }
       box.appendChild(grid);
     }
-    if (model.quiet.length) {
-      const counts = model.quiet.map(({ mode, count }) => `${VIEW_MODE_LABELS[mode]} ${count}`).join(" · ");
-      box.appendChild(element("p", "changes-note", `No impact: ${counts}`));
+    const notes = diagram
+      ? [["No diagram change", model.diagram.quiet], ["No saved diagram at the base", model.diagram.unavailable]]
+      : [["No impact", model.quiet]];
+    for (const [label, list] of notes) {
+      if (!list.length) continue;
+      const counts = list.map(({ mode, count }) => `${VIEW_MODE_LABELS[mode]} ${count}`).join(" · ");
+      box.appendChild(element("p", "changes-note", `${label}: ${counts}`));
     }
   }
 
@@ -6043,7 +6483,7 @@
     const shown = dialog.open && review.current?.key === key;
     if (index < 0 && !shown) {
       state.changes.review = null;
-      replaceUrlHash("#changes");
+      replaceUrlHash(changesHash());
       state.lastSyncedHash = window.location.hash;
       if (dialog.open) dialog.close();
       return;
@@ -6114,6 +6554,25 @@
     }
   }
 
+  function followFrameDiagramDiff() {
+    const [rawMode, query = ""] = review.hash.replace(/^#/, "").split("?");
+    const diagram = new URLSearchParams(query).get("b") === "1";
+    if (rawMode === "changes" || !DIAGRAM_MODES.includes(rawMode) || diagram === showDiagramDiff()) return true;
+    state.diagramDiff = diagram;
+    renderDiagramDiffState();
+    const queue = changesViewQueue();
+    const index = queue.findIndex((item) => item.key === state.changes.review);
+    if (index < 0) {
+      $("review-dialog").close();
+      return false;
+    }
+    review.queue = queue;
+    review.index = index;
+    review.current = queue[index];
+    renderReview();
+    return true;
+  }
+
   function handleReviewMessage(event) {
     if (!review.frame || event.source !== review.frame.contentWindow) return;
     const message = asRecord(event.data);
@@ -6124,6 +6583,7 @@
     } else if (message.type === "codeviz:hash") {
       review.hash = asText(message.hash);
       if (!state.changes.review) return;
+      if (!followFrameDiagramDiff()) return;
       state.changes.reviewAt = review.hash === review.current.hash ? null : review.hash;
       syncUrlHash(message.mode === "replace" ? "replace" : "push");
     } else if (message.type === "codeviz:close") {
@@ -6215,13 +6675,14 @@
       replaceUrlHash("");
     } else if (!state.booted && !EMBED && !window.location.hash && state.payload.diff) {
       state.mode = "changes";
-      replaceUrlHash("#changes");
+      replaceUrlHash(changesHash());
     }
   }
 
   function renderAll() {
     state.model = deriveModel(state.payload);
     document.documentElement.classList.toggle("is-diff", state.model.compare);
+    renderDiagramToggles();
     renderLegends();
     settleModeForPayload();
     renderProjectIdentity();
@@ -6439,6 +6900,9 @@
     document.querySelectorAll(".mode-tab").forEach((tab) => {
       tab.addEventListener("click", () => setMode(tab.dataset.mode, true));
     });
+    for (const btn of document.querySelectorAll("[data-diagram-toggle]")) {
+      btn.addEventListener("click", () => setDiagramDiff(!showDiagramDiff()));
+    }
 
     document.addEventListener("keydown", (event) => {
       // A modal dialog owns the keyboard; Esc must close it without also clearing the selection behind it.
@@ -6456,8 +6920,7 @@
       } else if (!hasMod && event.key.toLowerCase() === "f" && state.mode === "graph") {
         toggleFocusOnly();
       } else if (!hasMod && state.mode === "sequence" && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-        const list = state.payload?.sequences || [];
-        const seq = list.find((s) => s.name === state.sequence.name) || null;
+        const seq = shownView("sequence", state.sequence.name);
         if (!seq?.steps.length) return;
         event.preventDefault();
         const total = seq.steps.length;

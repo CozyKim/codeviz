@@ -58,7 +58,11 @@
           <div class="changes-summary" id="changes-summary"></div>
           <div class="legend-bar" data-legend="changes" aria-label="Legend"></div>
           <section class="changes-section" aria-labelledby="changes-views-heading">
-            <h3 class="changes-heading" id="changes-views-heading">BUSINESS VIEWS</h3>
+            <div class="changes-section-head">
+              <h3 class="changes-heading" id="changes-views-heading">BUSINESS VIEWS</h3>
+              <button type="button" class="chip-btn" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
+              <span class="diagram-note" id="changes-diagram-note" hidden></span>
+            </div>
             <div id="changes-views"></div>
           </section>
           <section class="changes-section" aria-labelledby="changes-modules-heading">
@@ -170,9 +174,11 @@
           <label id="sequence-select-label" for="sequence-select">Flow</label>
           <select id="sequence-select" class="view-select" aria-label="Select execution sequence"></select>
           <span id="sequence-single-title" class="view-single-title" hidden></span>
+          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="sequence-summary">Waiting</span>
         </div>
+        <div class="view-banner" id="sequence-banner" hidden></div>
         <div class="split-layout">
           <div class="stage" id="sequence-stage">
             <div class="legend-panel" data-legend="sequence" aria-label="Legend" hidden></div>
@@ -198,9 +204,11 @@
           <label id="context-select-label" for="context-select">Diagram</label>
           <select id="context-select" class="view-select" aria-label="Select system context"></select>
           <span id="context-single-title" class="view-single-title" hidden></span>
+          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="context-summary">Waiting</span>
         </div>
+        <div class="view-banner" id="context-banner" hidden></div>
         <div class="split-layout">
           <div class="stage" id="context-stage">
             <div class="legend-panel" data-legend="context" aria-label="Legend" hidden></div>
@@ -223,9 +231,11 @@
           <label id="dataflow-select-label" for="dataflow-select">Diagram</label>
           <select id="dataflow-select" class="view-select" aria-label="Select data flow"></select>
           <span id="dataflow-single-title" class="view-single-title" hidden></span>
+          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="dataflow-summary">Waiting</span>
         </div>
+        <div class="view-banner" id="dataflow-banner" hidden></div>
         <div class="split-layout">
           <div class="stage" id="dataflow-stage">
             <div class="legend-panel" data-legend="dataflow" aria-label="Legend" hidden></div>
@@ -248,9 +258,11 @@
           <label id="domain-select-label" for="domain-select">Diagram</label>
           <select id="domain-select" class="view-select" aria-label="Select domain model"></select>
           <span id="domain-single-title" class="view-single-title" hidden></span>
+          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="domain-summary">Waiting</span>
         </div>
+        <div class="view-banner" id="domain-banner" hidden></div>
         <div class="split-layout">
           <div class="stage" id="domain-stage">
             <div class="legend-panel" data-legend="domain" aria-label="Legend" hidden></div>
@@ -273,9 +285,11 @@
           <label id="state-select-label" for="state-select">Diagram</label>
           <select id="state-select" class="view-select" aria-label="Select state machine"></select>
           <span id="state-single-title" class="view-single-title" hidden></span>
+          <button class="chip-btn" type="button" data-diagram-toggle aria-pressed="false" hidden>Diagram vs base</button>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
           <span class="toolbar-summary" id="state-summary">Waiting</span>
         </div>
+        <div class="view-banner" id="state-banner" hidden></div>
         <div class="split-layout">
           <div class="stage" id="state-stage">
             <div class="legend-panel" data-legend="state" aria-label="Legend" hidden></div>
