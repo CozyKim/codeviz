@@ -467,6 +467,71 @@ def _file_sha256(root, relpath, file_hash_cache):
     return digest
 
 
+def _view_file_hash(path):
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def load_view(root, graph, path, folder, fields, file_hash_cache):
+    if path.resolve() != path:
+        raise ValueError(f"Expected a local {folder} view: {path}")
+    view = json.loads(path.read_bytes())
+    if not isinstance(view, dict):
+        raise TypeError("Expected a JSON object")
+    for field in fields:
+        items = view.get(field)
+        if not isinstance(items, list):
+            raise TypeError(f"Expected list in {field}")
+        for item in items:
+            if not isinstance(item, dict):
+                raise TypeError(f"Expected object inside {field}")
+            ev_path = item.get("path", "")
+            ev_symbol = item.get("symbol", "")
+            ev_hash = item.get("hash", "")
+            saved_doc = item.get("doc", "")
+            if unparsed(graph["nodes"].get(ev_path)):
+                item["stale"] = True
+                item["staleReason"] = "unparsed"
+                item["savedDoc"] = saved_doc
+                item["doc"] = saved_doc
+            elif ev_path in graph["nodes"]:
+                now = record(graph, ev_path, ev_symbol)
+                if now:
+                    stale = ev_hash != now.get("hash")
+                    item["stale"] = stale
+                    item["staleReason"] = "modified" if stale else ""
+                    item["savedDoc"] = saved_doc
+                    item["doc"] = now.get("doc", "")
+                    item["line"] = now.get("line", 1)
+                else:
+                    item["stale"] = True
+                    item["staleReason"] = "missing"
+                    item["savedDoc"] = saved_doc
+                    item["doc"] = ""
+            else:
+                digest = _file_sha256(root, ev_path, file_hash_cache)
+                if digest is not None:
+                    stale = ev_hash != digest
+                    item["stale"] = stale
+                    item["staleReason"] = "modified" if stale else ""
+                    item["savedDoc"] = saved_doc
+                    item["doc"] = ""
+                else:
+                    item["stale"] = True
+                    item["staleReason"] = "missing"
+                    item["savedDoc"] = saved_doc
+                    item["doc"] = ""
+            # The saved description is the base: evidence is compared with the
+            # snapshot taken when the view was stored, not with a Git revision.
+            if item["stale"]:
+                rows = doc_rows(saved_doc, item["doc"])
+                if rows is not None:
+                    item["docRows"] = rows
+    return view
+
+
 def load_views(root, state, graph, folder, fields, file_hash_cache=None):
     if file_hash_cache is None:
         file_hash_cache = {}
@@ -477,61 +542,7 @@ def load_views(root, state, graph, folder, fields, file_hash_cache=None):
         return views, view_errors
     for path in sorted(folder_path.glob("*.json")):
         try:
-            if path.resolve() != path:
-                raise ValueError(f"Expected a local {folder} view: {path}")
-            view = json.loads(path.read_bytes())
-            if not isinstance(view, dict):
-                raise TypeError("Expected a JSON object")
-            for field in fields:
-                items = view.get(field)
-                if not isinstance(items, list):
-                    raise TypeError(f"Expected list in {field}")
-                for item in items:
-                    if not isinstance(item, dict):
-                        raise TypeError(f"Expected object inside {field}")
-                    ev_path = item.get("path", "")
-                    ev_symbol = item.get("symbol", "")
-                    ev_hash = item.get("hash", "")
-                    saved_doc = item.get("doc", "")
-                    if unparsed(graph["nodes"].get(ev_path)):
-                        item["stale"] = True
-                        item["staleReason"] = "unparsed"
-                        item["savedDoc"] = saved_doc
-                        item["doc"] = saved_doc
-                    elif ev_path in graph["nodes"]:
-                        now = record(graph, ev_path, ev_symbol)
-                        if now:
-                            stale = ev_hash != now.get("hash")
-                            item["stale"] = stale
-                            item["staleReason"] = "modified" if stale else ""
-                            item["savedDoc"] = saved_doc
-                            item["doc"] = now.get("doc", "")
-                            item["line"] = now.get("line", 1)
-                        else:
-                            item["stale"] = True
-                            item["staleReason"] = "missing"
-                            item["savedDoc"] = saved_doc
-                            item["doc"] = ""
-                    else:
-                        digest = _file_sha256(root, ev_path, file_hash_cache)
-                        if digest is not None:
-                            stale = ev_hash != digest
-                            item["stale"] = stale
-                            item["staleReason"] = "modified" if stale else ""
-                            item["savedDoc"] = saved_doc
-                            item["doc"] = ""
-                        else:
-                            item["stale"] = True
-                            item["staleReason"] = "missing"
-                            item["savedDoc"] = saved_doc
-                            item["doc"] = ""
-                    # The saved description is the base: evidence is compared with the
-                    # snapshot taken when the view was stored, not with a Git revision.
-                    if item["stale"]:
-                        rows = doc_rows(saved_doc, item["doc"])
-                        if rows is not None:
-                            item["docRows"] = rows
-            views.append(view)
+            views.append(load_view(root, graph, path, folder, fields, file_hash_cache))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             view_errors.append(f"{folder}/{path.name}: {exc}")
     return views, view_errors
@@ -1079,8 +1090,11 @@ class Project:
                 ChangeIndex(graph, self.baseline, raw_impacts=self.raw_impacts),
                 views_by_mode,
             )
-            saved_names = {
-                mode: {path.stem for path in (self.state / "views" / folder).glob("*.json")}
+            saved_files = {
+                mode: {
+                    path.stem: _view_file_hash(path)
+                    for path in (self.state / "views" / folder).glob("*.json")
+                }
                 for mode, folder in _INTERPRETED_VIEW_FOLDERS.items()
             }
             removed_views, history_note = view_history.attach(
@@ -1089,7 +1103,7 @@ class Project:
                 self.base_key,
                 self.baseline,
                 views_by_mode,
-                saved_names,
+                saved_files,
             )
             payload["removedViews"] = {
                 _INTERPRETED_VIEW_FOLDERS[mode]: views for mode, views in removed_views.items()
@@ -1116,6 +1130,17 @@ class Project:
         )
         self._payload_cache = payload
         return payload
+
+    def view_version(self, view_type, name, version):
+        if version != "current":
+            return view_history.version(self.state / "history", view_type, name, version)
+        folder = _INTERPRETED_VIEW_FOLDERS[view_type]
+        fields = ("steps",) if view_type == "sequence" else ("nodes", "relationships")
+        graph = self.scan()
+        try:
+            return load_view(self.root, graph, self.state / "views" / folder / f"{name}.json", folder, fields, {})
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
 
 
 def _safe_inline_script(text):
@@ -1265,6 +1290,43 @@ def serve(project, no_open, port=0):
                 # tell rows of an edited file from the ones it already holds.
                 content = encode(
                     {"path": module, "symbol": symbol, "hash": node["hash"], "rows": rows}
+                )
+                mime, cache_control, response_etag = (
+                    "application/json; charset=utf-8",
+                    "no-store",
+                    None,
+                )
+            elif path == "/view-compare.json":
+                query = parse_qs(urlsplit(self.path).query)
+                values = [query.get(key, []) for key in ("type", "name", "a", "b")]
+                if any(len(value) != 1 for value in values):
+                    self.send_error(400)
+                    return
+                view_type, name, *versions = (value[0] for value in values)
+                if not (
+                    view_type in _INTERPRETED_VIEW_FOLDERS
+                    and _VIEW_NAME_RE.fullmatch(name)
+                    and all(
+                        version == "current" or view_history.SHA256_RE.fullmatch(version)
+                        for version in versions
+                    )
+                ):
+                    self.send_error(400)
+                    return
+                try:
+                    with lock:
+                        before, after = (
+                            project.view_version(view_type, name, version) for version in versions
+                        )
+                except (OSError, TypeError, ValueError) as exc:
+                    self.send_error(503, "Local scan unavailable")
+                    print(exc, file=sys.stderr, flush=True)
+                    return
+                if before is None or after is None:
+                    self.send_error(404)
+                    return
+                content = encode(
+                    {"a": before, "b": after, **view_history.compare(view_type, before, after)}
                 )
                 mime, cache_control, response_etag = (
                     "application/json; charset=utf-8",

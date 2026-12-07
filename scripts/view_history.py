@@ -36,7 +36,7 @@ _COMPARED_FIELDS = {
     "steps": ("label",),
 }
 _SAME_FILE_FALLBACK = frozenset({"sequence", "state"})
-_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -139,20 +139,25 @@ def attach(
     base: str | None,
     base_graph: dict[str, object],
     views: dict[str, list[dict]],
-    saved: dict[str, set[str]],
+    saved: dict[str, dict[str, str | None]],
 ) -> tuple[dict[str, list[dict]], str]:
     """Add ``history`` to every view in *views* and return ``(removed views, note reason)``.
 
-    *views*, *saved* (the names of the view files on disk) and the removed views are keyed by view
-    type; a name in *views* or *saved* is never removed.  The note reason is ``""`` unless no view
-    has a usable history.  *base* is the full base commit SHA, or ``None`` before the first commit.
+    *views*, *saved* and the removed views are keyed by view type; *saved* maps each view file name
+    on disk to the SHA-256 of its bytes, or ``None`` when unreadable, and its names are never removed.
+    The note reason is ``""`` unless no view has a usable history.  *base* is the full base commit
+    SHA, or ``None`` before the first commit.
     """
 
     removed: dict[str, list[dict]] = {view_type: [] for view_type in _ITEM_FIELDS}
     if base is None:
-        for view_list in views.values():
+        for view_type, view_list in views.items():
             for view in view_list:
-                view["history"] = {"status": "unavailable", "reason": "no-base-commit"}
+                view["history"] = {
+                    "status": "unavailable",
+                    "reason": "no-base-commit",
+                    **_choices([], None, saved[view_type].get(view["name"])),
+                }
         return removed, "no-base-commit"
 
     entries = _read_index(history_dir / "index.jsonl")
@@ -165,7 +170,10 @@ def attach(
         for view in view_list:
             facts = _Facts(lookup, view_type, entries.get((view_type, view["name"]), []), view)
             selection = _select(facts)
-            view["history"] = _history(facts, selection)
+            view["history"] = {
+                **_history(facts, selection),
+                **_choices(facts.entries, selection.entry, saved[view_type].get(view["name"])),
+            }
             usable = usable or selection.status != "unavailable"
 
     present = {(view_type, view["name"]) for view_type, view_list in views.items() for view in view_list}
@@ -186,11 +194,24 @@ def attach(
                     "viewFields": [],
                     "before": before,
                     "pairs": compare(view_type, before, {})["pairs"],
+                    **_choices(view_entries, entry, None),
                 },
             }
         )
         usable = True
     return removed, "" if usable else "no-snapshot"
+
+
+def version(history_dir: Path, view_type: str, name: str, view_hash: str) -> dict | None:
+    """Return the saved content *view_hash* of the view *name*.
+
+    Returns ``None`` when no history entry of that view has *view_hash* or its object fails to load.
+    """
+
+    entries = _read_index(history_dir / "index.jsonl").get((view_type, name), [])
+    if all(entry.view_hash != view_hash for entry in entries):
+        return None
+    return _load_snapshot(history_dir / "objects" / f"{view_hash}.json", view_type)
 
 
 def compare(view_type: str, before: dict, after: dict) -> dict[str, object]:
@@ -366,6 +387,20 @@ def _history(facts: _Facts, selection: Selection) -> dict[str, object]:
     return {"status": "matched", "before": before, **compare(facts.view_type, before, facts.current)}
 
 
+def _choices(entries: list[Entry], selected: Entry | None, current_hash: str | None) -> dict[str, object]:
+    versions: dict[str, dict[str, object]] = {}
+    for entry in reversed(entries):
+        versions.setdefault(
+            entry.view_hash,
+            {"hash": entry.view_hash, "ts": entry.ts, "head": entry.head, "clean": entry.clean, "kind": entry.kind},
+        )
+    return {
+        "versions": list(versions.values()),
+        "selected": selected.view_hash if selected else None,
+        "currentHash": current_hash,
+    }
+
+
 def _match_nodes(old: list[dict], new: list[dict]) -> dict[int, int]:
     by_id = {item.get("id"): index for index, item in enumerate(old)}
     return {index: by_id[item.get("id")] for index, item in enumerate(new) if item.get("id") in by_id}
@@ -509,7 +544,7 @@ def _parse_entry(line: str) -> Entry | None:
         and raw.get("viewType") in _ITEM_FIELDS
         and isinstance(raw.get("name"), str)
         and isinstance(raw.get("viewHash"), str)
-        and _SHA256_RE.fullmatch(raw["viewHash"])
+        and SHA256_RE.fullmatch(raw["viewHash"])
         and (head is None or isinstance(head, str) and _COMMIT_RE.fullmatch(head))
         and isinstance(raw.get("clean"), bool)
         and isinstance(raw.get("existedBefore"), bool)

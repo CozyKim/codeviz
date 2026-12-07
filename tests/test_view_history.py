@@ -1,3 +1,5 @@
+import hashlib
+import http.client
 import json
 import shutil
 import subprocess
@@ -103,6 +105,14 @@ class Repo:
 
 def history_of(payload, name, folder="sequences"):
     return next(view["history"] for view in payload[folder] if view["name"] == name)
+
+
+def content_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def versions_of(history):
+    return [(version["hash"], version["head"], version["clean"], version["kind"]) for version in history["versions"]]
 
 
 def run_cli(*args, input_bytes=None):
@@ -354,7 +364,7 @@ class SelectTests(RepoTestCase):
         base_graph = analysis_engine.analyze(repo.root, base)
 
         with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
-            view_history.attach(repo.root, history_dir, base, base_graph, views, {"sequence": {"flow"}})
+            view_history.attach(repo.root, history_dir, base, base_graph, views, {"sequence": {"flow": None}})
 
         history = current["history"]
         self.assertEqual((history["status"], history["before"]["title"]), ("matched", "main 2"))
@@ -376,7 +386,16 @@ class SelectTests(RepoTestCase):
         rewritten = repo.git("rev-parse", "HEAD")
 
         history = history_of(repo.payload(rewritten), "flow")
-        self.assertEqual(history, {"status": "unavailable", "reason": "no-snapshot"})
+        self.assertEqual(
+            {key: value for key, value in history.items() if key != "versions"},
+            {
+                "status": "unavailable",
+                "reason": "no-snapshot",
+                "selected": None,
+                "currentHash": content_hash(repo.root / ".codeviz" / "views" / "sequences" / "flow.json"),
+            },
+        )
+        self.assertEqual(len(history["versions"]), 1)
 
     def test_a_snapshot_citing_a_file_missing_from_the_base_is_not_the_base(self):
         repo = self.repo()
@@ -402,8 +421,13 @@ class SelectTests(RepoTestCase):
 
         payload = repo.payload(base)
 
+        docs = history_of(payload, "docs")
         self.assertEqual(
-            history_of(payload, "docs"), {"status": "unavailable", "reason": "no-snapshot"}
+            (docs["status"], docs["reason"], docs["selected"]), ("unavailable", "no-snapshot", None)
+        )
+        self.assertEqual(
+            [(version["kind"], version["head"]) for version in docs["versions"]],
+            [("saved", base), ("previous", None)],
         )
         self.assertEqual(history_of(payload, "notes")["status"], "new")
 
@@ -448,12 +472,13 @@ class SelectTests(RepoTestCase):
         base = repo.commit("rename app")
         repo.edit("README.md", "Shop", "Store")
         repo.commit("rename again")
-        repo.save("sequence", flow("foo v1", CHARGE, name="foo"))
+        foo_v1 = content_hash(repo.save("sequence", flow("foo v1", CHARGE, name="foo")))
+        foo_v0 = repo.index()[0]["viewHash"]
 
         history = history_of(repo.payload(base), "foo")
 
         self.assertEqual(
-            history,
+            {key: value for key, value in history.items() if key != "versions"},
             {
                 "status": "new",
                 "viewFields": [],
@@ -462,18 +487,21 @@ class SelectTests(RepoTestCase):
                         {"before": None, "after": 0, "status": "added", "fields": [], "moved": False}
                     ]
                 },
+                "selected": None,
+                "currentHash": foo_v1,
             },
         )
+        self.assertEqual([version["hash"] for version in history["versions"]], [foo_v1, foo_v0])
 
     def test_a_view_deleted_on_a_branch_after_the_base_is_removed(self):
         repo = self.repo()
         repo.init()
         repo.commit("base")
-        repo.save("sequence", flow("old v0", PLACE, CHARGE, name="old-flow"))
+        old_v0 = content_hash(repo.save("sequence", flow("old v0", PLACE, CHARGE, name="old-flow")))
         repo.git("switch", "-q", "-c", "feature")
         repo.edit("src/app/billing.py", "return 2", "return 3")
         repo.commit("change billing")
-        repo.save("sequence", flow("old v1", PLACE, CHARGE, name="old-flow"))
+        old_v1 = content_hash(repo.save("sequence", flow("old v1", PLACE, CHARGE, name="old-flow")))
         repo.delete_view("sequences", "old-flow")
 
         removed = repo.payload("main")["removedViews"]["sequences"]
@@ -493,6 +521,9 @@ class SelectTests(RepoTestCase):
         self.assertEqual(history["before"]["title"], "old v0")
         self.assertEqual([step["label"] for step in history["before"]["steps"]], ["place", "charge"])
         self.assertNotIn("stale", history["before"]["steps"][0])
+        self.assertEqual([version["hash"] for version in history["versions"]], [old_v1, old_v0])
+        self.assertEqual(history["selected"], old_v0)
+        self.assertIsNone(history["currentHash"])
 
     def test_a_view_updated_and_deleted_in_uncommitted_work_is_removed(self):
         repo = self.repo()
@@ -550,27 +581,215 @@ class SelectTests(RepoTestCase):
 
     def test_a_view_without_history_is_unavailable(self):
         repo = self.repo()
-        repo.save("sequence", flow("V0", PLACE))
+        v0 = content_hash(repo.save("sequence", flow("V0", PLACE)))
         repo.init()
         base = repo.commit("base")
 
         payload = repo.payload(base)
 
-        self.assertEqual(history_of(payload, "flow"), {"status": "unavailable", "reason": "no-snapshot"})
+        self.assertEqual(
+            history_of(payload, "flow"),
+            {"status": "unavailable", "reason": "no-snapshot", "versions": [], "selected": None, "currentHash": v0},
+        )
         self.assertEqual(payload["historyNote"], NO_SNAPSHOT_NOTE)
 
     def test_before_the_first_commit_every_view_is_unavailable(self):
         repo = self.repo()
         repo.init()
-        repo.save("sequence", flow("V0", PLACE))
+        v0 = content_hash(repo.save("sequence", flow("V0", PLACE)))
 
         payload = repo.payload()
 
         self.assertEqual(
-            history_of(payload, "flow"), {"status": "unavailable", "reason": "no-base-commit"}
+            history_of(payload, "flow"),
+            {
+                "status": "unavailable",
+                "reason": "no-base-commit",
+                "versions": [],
+                "selected": None,
+                "currentHash": v0,
+            },
         )
         self.assertEqual(payload["historyNote"], NO_BASE_COMMIT_NOTE)
         self.assertEqual(set(payload["removedViews"]), {"sequences", "contexts", "dataflows", "domains", "states"})
+
+
+class VersionsTests(RepoTestCase):
+    def test_versions_list_each_saved_content_once_newest_first(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        v0 = content_hash(repo.save("sequence", flow("V0", PLACE)))
+        repo.edit("src/app/orders.py", "return 1", "return 5")
+        v1 = content_hash(repo.save("sequence", flow("V1", PLACE)))
+        v2 = content_hash(repo.save("sequence", flow("V2", PLACE)))
+        later = repo.commit("change place")
+        self.assertEqual(content_hash(repo.save("sequence", flow("V1", PLACE))), v1)
+
+        history = history_of(repo.payload(base), "flow")
+
+        self.assertEqual(
+            versions_of(history),
+            [(v1, later, True, "saved"), (v2, base, False, "saved"), (v0, base, True, "saved")],
+        )
+        self.assertEqual(set(history["versions"][0]), {"hash", "ts", "head", "clean", "kind"})
+        self.assertEqual(history["selected"], v0)
+
+    def test_the_current_hash_names_the_bytes_of_the_view_file(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        path = repo.save("sequence", flow("V0", PLACE))
+
+        history = history_of(repo.payload(base), "flow")
+
+        self.assertEqual(history["currentHash"], content_hash(path))
+        self.assertEqual(history["currentHash"], history["versions"][0]["hash"])
+
+        path.write_text(path.read_text(encoding="utf-8").replace('"V0"', '"Edited"'), encoding="utf-8")
+        edited = history_of(repo.payload(base), "flow")
+
+        self.assertEqual(edited["currentHash"], content_hash(path))
+        self.assertNotEqual(edited["currentHash"], history["currentHash"])
+        self.assertEqual(edited["versions"], history["versions"])
+
+    def test_a_previous_version_has_no_head(self):
+        repo = self.repo()
+        v0 = content_hash(repo.save("sequence", flow("V0", PLACE)))
+        repo.init()
+        base = repo.commit("base")
+        v1 = content_hash(repo.save("sequence", flow("V1", PLACE)))
+
+        history = history_of(repo.payload(base), "flow")
+
+        self.assertEqual(versions_of(history), [(v1, base, True, "saved"), (v0, None, False, "previous")])
+        self.assertEqual(history["selected"], v1)
+
+    def test_a_new_view_lists_its_versions_without_a_selection(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        repo.write({"src/app/refunds.py": "def refund():\n    return 0\n"})
+        refund = ("Orders", "Refunds", "refund", "src/app/refunds.py", "refund")
+        r0 = content_hash(repo.save("sequence", flow("R0", refund)))
+
+        history = history_of(repo.payload(base), "flow")
+
+        self.assertEqual((history["status"], history["selected"]), ("new", None))
+        self.assertEqual(versions_of(history), [(r0, base, True, "saved")])
+
+
+class CompareEndpointTests(RepoTestCase):
+    def test_view_compare_serves_two_chosen_versions_of_one_view(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        views = repo.root / ".codeviz" / "views" / "sequences"
+        v0 = content_hash(repo.save("sequence", flow("V0", PLACE)))
+        repo.edit("src/app/orders.py", "return 1", "return 5")
+        v1 = content_hash(repo.save("sequence", flow("V1", PLACE, CHARGE)))
+        gone = content_hash(repo.save("sequence", flow("Gone", CHARGE, name="gone")))
+        repo.delete_view("sequences", "gone")
+        broken = content_hash(repo.save("sequence", flow("B0", PLACE, name="broken")))
+        (views / "broken.json").write_text("{", encoding="utf-8")
+        payload_history = history_of(repo.payload(base), "flow")
+
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPTS_DIR / "codeviz.py"), "--project", str(repo.root), "--no-open"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait, timeout=5)
+        self.addCleanup(proc.terminate)
+        port = int(proc.stdout.readline().strip().rsplit(":", 1)[1].rstrip("/"))
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.addCleanup(conn.close)
+
+        def get(query, host=f"127.0.0.1:{port}"):
+            conn.request("GET", f"/view-compare.json?{query}", headers={"Host": host})
+            resp = conn.getresponse()
+            body = resp.read()
+            return resp, json.loads(body) if resp.status == 200 else None
+
+        resp, body = get(f"type=sequence&name=flow&a={v0}&b={v1}")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("Cache-Control"), "no-store")
+        self.assertEqual(resp.getheader("Content-Type"), "application/json; charset=utf-8")
+        self.assertEqual(set(body), {"a", "b", "viewFields", "pairs"})
+        self.assertEqual((body["a"]["title"], body["b"]["title"]), ("V0", "V1"))
+        self.assertEqual(body["viewFields"], ["title"])
+        self.assertEqual(
+            body["pairs"],
+            {
+                "steps": [
+                    {"before": 0, "after": 0, "status": "same", "fields": [], "moved": False},
+                    {"before": None, "after": 1, "status": "added", "fields": [], "moved": False},
+                ]
+            },
+        )
+
+        resp, body = get(f"type=sequence&name=flow&a={v0}&b=current")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(
+            (body["viewFields"], body["pairs"]), (payload_history["viewFields"], payload_history["pairs"])
+        )
+        self.assertEqual(body["b"]["steps"][0]["stale"], False)
+
+        resp, body = get(f"type=sequence&name=flow&a=current&b={v0}")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(body["a"]["title"], "V1")
+        self.assertEqual(
+            [(row["before"], row["after"], row["status"]) for row in body["pairs"]["steps"]],
+            [(0, 0, "same"), (1, None, "removed")],
+        )
+
+        resp, body = get(f"type=sequence&name=flow&a={v1}&b=current")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(body["viewFields"], [])
+        self.assertEqual({row["status"] for row in body["pairs"]["steps"]}, {"same"})
+
+        resp, body = get(f"type=sequence&name=gone&a={gone}&b={gone}")
+        self.assertEqual((resp.status, body["a"]["title"]), (200, "Gone"))
+        resp, body = get(f"type=sequence&name=broken&a={broken}&b={broken}")
+        self.assertEqual((resp.status, body["b"]["title"]), (200, "B0"))
+
+        for query in (
+            f"name=flow&a={v0}&b={v1}",
+            f"type=sequences&name=flow&a={v0}&b={v1}",
+            f"type=bogus&name=flow&a={v0}&b={v1}",
+            f"type=sequence&a={v0}&b={v1}",
+            f"type=sequence&name=../flow&a={v0}&b={v1}",
+            f"type=sequence&name=Flow&a={v0}&b={v1}",
+            f"type=sequence&name=flow&b={v1}",
+            f"type=sequence&name=flow&a={v0.upper()}&b={v1}",
+            f"type=sequence&name=flow&a={v0[:63]}&b={v1}",
+            f"type=sequence&name=flow&a={v0}%0A&b={v1}",
+            f"type=sequence&name=flow&a=Current&b={v1}",
+            f"type=sequence&name=flow&a=current&a={v0}&b={v1}",
+        ):
+            resp, _ = get(query)
+            self.assertEqual(resp.status, 400, query)
+
+        for query in (
+            f"type=sequence&name=flow&a={gone}&b=current",
+            f"type=context&name=flow&a={v0}&b={v0}",
+            f"type=sequence&name=flow&a={'0' * 64}&b=current",
+            "type=sequence&name=missing&a=current&b=current",
+            f"type=sequence&name=gone&a={gone}&b=current",
+            f"type=sequence&name=broken&a=current&b={broken}",
+        ):
+            resp, _ = get(query)
+            self.assertEqual(resp.status, 404, query)
+
+        (repo.root / ".codeviz" / "history" / "objects" / f"{v0}.json").write_text("{", encoding="utf-8")
+        resp, _ = get(f"type=sequence&name=flow&a={v0}&b=current")
+        self.assertEqual(resp.status, 404)
+
+        resp, _ = get(f"type=sequence&name=flow&a={v0}&b={v1}", host="evil.com")
+        self.assertEqual(resp.status, 403)
 
 
 def node(node_id, label="", kind="entity", description="d", path="src/app/orders.py", symbol="", **extra):
@@ -849,6 +1068,8 @@ class PayloadTests(RepoTestCase):
 
     def test_a_diff_payload_carries_history_for_every_view(self):
         repo, base = self._repo_with_views()
+        orders_entry = next(entry for entry in repo.index() if entry["name"] == "orders")
+        orders_hash = orders_entry["viewHash"]
 
         payload = repo.payload(base)
 
@@ -865,6 +1086,17 @@ class PayloadTests(RepoTestCase):
                     "nodes": [{"before": 0, "after": 0, "status": "same", "fields": []}],
                     "relationships": [],
                 },
+                "versions": [
+                    {
+                        "hash": orders_hash,
+                        "ts": orders_entry["ts"],
+                        "head": base,
+                        "clean": True,
+                        "kind": "saved",
+                    }
+                ],
+                "selected": orders_hash,
+                "currentHash": orders_hash,
             },
         )
         self.assertEqual([view["name"] for view in payload["removedViews"]["sequences"]], ["gone"])
