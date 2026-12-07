@@ -33,6 +33,8 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 | Domain model | Agent, with code evidence | What are the core entities and values, and how do they relate? |
 | State machine | Agent, with code evidence | Which events and conditions change an object's state? |
 
+Every diagram except the size treemap has a **Legend** button that names the colors, lines, and tags it uses.
+
 ### Dependency graph
 
 Packages start collapsed on large projects, with weighted aggregate edges. Expand a package in place, drill into it, hide tests or `TYPE_CHECKING` imports, show only import cycles, or focus on one module's dependencies and dependents.
@@ -85,12 +87,12 @@ python3 scripts/codeviz.py --project path/to/your/repo --diff --base main
 
 `--diff` compares the working tree with a Git revision, and the viewer opens on a **Changes** tab with two lists.
 
-- **BUSINESS VIEWS** has a card for each agent-made view that the change reaches. The card has one cell per step, node, or relationship. A cell takes the status color when the code that its evidence points to changed. It gets a dashed outline when that code imports a changed symbol or module, directly or through `__init__.py` re-exports.
+- **BUSINESS VIEWS** has a card for each agent-made view that the change reaches. The card has one cell per step, node, or relationship. A cell takes the status color when the code that its evidence points to changed, with diagonal stripes when that evidence is a whole file rather than one symbol. It gets a dotted outline when that code imports a changed symbol or module, directly or through `__init__.py` re-exports. A legend under the summary names each kind of cell.
 - **CODE CHANGES** lists the added, modified, and removed modules by folder, with tests folded away. Each row counts the changed symbols and lines and names the views that cite the module. An **Interface** badge means that the module, one of its symbols, or one of its imported modules was added or removed. Any other change is **Internal**. A module with a syntax error stays in the list with a **Parse error** badge. **Unreached** marks a module whose change reaches no view. **Diff** opens the diff of the whole file.
 
 Click a card or a row to review the changes one at a time. A popup shows the module in the dependency graph, focused on its neighbors, or the view with its first changed item selected. Move through the items with the arrows or the queue at the side. The tabs behind the popup stay as you left them. The browser's Back button steps back through what you did in the popup, and then closes it. `✕` or Esc closes it at once. The page URL links to the item and the view on screen.
 
-The views carry the same marks, and a dot on a tab shows that its views changed. Select a marked item to see what changed, or which imports reach it, and open the diff from there. These marks compare with the `--base` revision. The `stale` marks still compare with the code at the time the view was saved.
+The views carry the same marks, and a dot on a tab shows that its views changed. Cyan, yellow, and coral mean only added, modified, and removed, each with a `+`, `~`, or `−` tag, and unchanged items fade until you hover over or select them. Select a marked item to see what changed, or which imports reach it, and open the diff from there. These marks compare with the `--base` revision. The `stale` marks still compare with the code at the time the view was saved.
 
 In the dependency graph, the module inspector marks each symbol as added, modified, or removed, and shows its kind (`class`, `function`, `method`, or `property`) above the name. Click a changed symbol to see its source diff with Python syntax colors, either in full or as hunks only, in an inline or split layout.
 

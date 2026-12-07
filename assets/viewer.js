@@ -103,6 +103,7 @@
     lastUpdatedLabel: "",
     loading: false,
     booted: false,
+    legendOpen: false,
     restoringHistory: false,
     restoreGen: 0,
     lastSyncedHash: "",
@@ -1069,14 +1070,149 @@
     ];
   }
 
+  const MARKS = {
+    added: {
+      cls: "mk-added",
+      glyph: "+",
+      diff: true,
+      legend: { changes: "+ Added (symbol)", graph: "+ Added", view: "+ Added (symbol)", sequence: "+ Added" },
+    },
+    modified: {
+      cls: "mk-modified",
+      glyph: "~",
+      diff: true,
+      legend: { changes: "~ Modified (symbol)", graph: "~ Modified", view: "~ Modified (symbol)", sequence: "~ Modified" },
+    },
+    removed: {
+      cls: "mk-removed",
+      glyph: "−",
+      diff: true,
+      legend: { changes: "− Removed", graph: "− Removed", view: "− Removed", sequence: "− Removed" },
+    },
+    module: {
+      cls: "mk-modified mk-module",
+      glyph: "~ mod",
+      diff: true,
+      title: "Evidence points to the whole file, not one symbol",
+      legend: { changes: "Whole-module match", view: "Whole-module match", sequence: "Whole-module match" },
+    },
+    indirect: {
+      cls: "mk-indirect",
+      glyph: "↳",
+      diff: true,
+      legend: { changes: "↳ Indirect (via imports)", view: "↳ Indirect (via imports)", sequence: "↳ Indirect (via imports)" },
+    },
+    unknown: { cls: "mk-unknown", glyph: "?", diff: true, sample: "edge", legend: { graph: "? Unknown (parse error)" } },
+    same: {
+      cls: "mk-same",
+      diff: true,
+      legend: { changes: "Unchanged", graph: "Unchanged (dimmed)", view: "Unchanged", sequence: "Unchanged" },
+    },
+    import: { cls: "", sample: "edge", legend: { graph: "Import" } },
+    step: { cls: "", legend: { sequence: "Call step" } },
+    typeonly: { cls: "mk-typeonly", sample: "edge", legend: { graph: "TYPE_CHECKING" } },
+    cycle: { cls: "mk-cycle", tag: "tag-cycle", glyph: "↻", sample: "edge", legend: { graph: "Dependency cycle" } },
+    stale: {
+      cls: "",
+      tag: "tag-stale",
+      glyph: "⟳ STALE",
+      short: "⟳",
+      sample: "tag",
+      legend: { view: "⟳ Stale (saved view outdated)", sequence: "⟳ Stale (saved view outdated)" },
+    },
+    focus: { cls: "is-selected is-focus-anchor", tag: "tag-focus", glyph: "◎ Focus", legend: { graph: "Focus anchor" } },
+    selected: { cls: "is-selected", legend: { graph: "Selected", view: "Selected", sequence: "Selected" } },
+    "kind-person": { cls: "kind-person", legend: { context: "Person" } },
+    "kind-system": { cls: "kind-system", legend: { context: "External system" } },
+    "kind-focal": { cls: "kind-system is-focal", legend: { context: "Focal system" } },
+    "kind-external": { cls: "kind-external", legend: { dataflow: "External" } },
+    "kind-process": { cls: "kind-process", legend: { dataflow: "Process" } },
+    "kind-store": { cls: "kind-store", legend: { dataflow: "Store" } },
+    "kind-entity": { cls: "kind-entity", legend: { domain: "Entity" } },
+    "kind-value": { cls: "kind-value", legend: { domain: "Value" } },
+    "kind-initial": { cls: "kind-initial", legend: { state: "● Initial" } },
+    "kind-state": { cls: "kind-state", legend: { state: "State" } },
+    "kind-final": { cls: "kind-final", legend: { state: "◉ Final" } },
+  };
+
   function changeMark(item) {
-    if (item.change) return asText(item.change.status, "modified");
-    return item.impacts.length ? "indirect" : null;
+    if (item.change) return { key: asText(item.change.status, "modified"), module: item.change.scope === "module" };
+    return item.impacts.length ? { key: "indirect", module: false } : null;
   }
 
-  function changeClass(item) {
-    const mark = changeMark(item);
-    return mark ? ` chg-${mark}` : "";
+  function markClass(mark) {
+    if (!mark) return MARKS.same.cls;
+    return mark.module ? `${MARKS[mark.key].cls} mk-module` : MARKS[mark.key].cls;
+  }
+
+  function markGlyph(mark, item) {
+    if (mark.key === "indirect") return `${MARKS.indirect.glyph} via ${item.impacts.length}`;
+    return mark.module ? `${MARKS[mark.key].glyph} mod` : MARKS[mark.key].glyph;
+  }
+
+  function legendLabel(row, screen) {
+    return row.legend[screen] ?? (INTERPRETED_MODES.includes(screen) ? row.legend.view : undefined);
+  }
+
+  function legendSample(screen, key, row) {
+    if (screen === "changes") return element("span", `changes-cell ${row.cls}`);
+    const svg = svgElement("svg", { class: "legend-sample", "aria-hidden": "true" });
+    let width = 44;
+    if (row.sample === "tag") {
+      width = appendTag(svg, 2, 5.5, row.glyph, row.tag) + 4;
+    } else if (screen === "graph" || INTERPRETED_MODES.includes(screen)) {
+      const isGraph = screen === "graph";
+      const isEdge = isGraph && row.sample === "edge";
+      const g = svgElement("g", { class: `${isGraph ? (isEdge ? "g-edge" : "g-node") : "i-node"} ${row.cls}`.trim() });
+      if (isEdge) {
+        g.appendChild(
+          svgElement("path", {
+            class: "g-edge-line",
+            d: row.glyph ? "M 3 13 H 22" : "M 3 13 H 38",
+            style: "--w:1.6px",
+            "marker-end": `url(#legend-arrow-${arrowFor(key)})`,
+          })
+        );
+        if (row.glyph) appendTag(g, 25, 5.5, row.glyph, row.tag);
+      } else {
+        g.setAttribute("transform", "translate(12, 8)");
+        appendRings(g, 20, 10, 3, isGraph);
+        g.appendChild(svgElement("rect", { class: isGraph ? "file-card-rect" : "i-node-card", width: "20", height: "10", rx: "3" }));
+      }
+      svg.appendChild(g);
+    } else {
+      const g = svgElement("g", { class: `sequence-step ${row.cls}`.trim() });
+      const arrow = svgElement("path", { class: "sequence-arrow", d: row.glyph ? "M 3 13 H 22" : "M 3 13 H 38", "data-arrow": arrowFor(key) });
+      setLineArrow(arrow, "legend", key === "selected");
+      g.appendChild(arrow);
+      if (row.glyph) width = 25 + appendTag(g, 25, 5.5, row.glyph) + 2;
+      svg.appendChild(g);
+    }
+    svg.style.width = `${width}px`;
+    svg.style.height = "26px";
+    return svg;
+  }
+
+  function renderLegends() {
+    for (const box of document.querySelectorAll("[data-legend]")) {
+      const screen = box.dataset.legend;
+      const entries = [];
+      for (const [key, row] of Object.entries(MARKS)) {
+        const label = legendLabel(row, screen);
+        if (!label || (row.diff && !state.model.compare)) continue;
+        const entry = element("span", "legend-entry");
+        if (row.title) entry.title = row.title;
+        entry.append(legendSample(screen, key, row), element("span", "legend-label", label));
+        entries.push(entry);
+      }
+      box.replaceChildren(...entries);
+    }
+  }
+
+  function setLegendOpen(open) {
+    state.legendOpen = open;
+    for (const btn of document.querySelectorAll("[data-legend-toggle]")) btn.setAttribute("aria-pressed", String(open));
+    for (const panel of document.querySelectorAll(".legend-panel")) panel.hidden = !open;
   }
 
   function viewItemHash(mode, name, target) {
@@ -1116,16 +1252,17 @@
         const cells = viewItems(mode, view).map(({ item, target }) => ({
           label: asText(item.label),
           target,
-          kind: changeMark(item) || "none",
+          mark: changeMark(item),
         }));
-        const isDirect = (cell) => cell.kind !== "indirect" && cell.kind !== "none";
+        const isDirect = (cell) => cell.mark && cell.mark.key !== "indirect";
+        const isIndirect = (cell) => cell.mark?.key === "indirect";
         const direct = cells.filter(isDirect).length;
-        const indirect = cells.filter((cell) => cell.kind === "indirect").length;
+        const indirect = cells.filter(isIndirect).length;
         if (!direct && !indirect) {
           quietCount += 1;
           continue;
         }
-        const first = cells.find(isDirect) || cells.find((cell) => cell.kind === "indirect");
+        const first = cells.find(isDirect) || cells.find(isIndirect);
         cards.push({
           key: `view:${mode}:${view.name}`,
           mode,
@@ -1895,20 +2032,36 @@
     return { d, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, minX, minY, maxX, maxY };
   }
 
+  const ARROWS = {
+    normal: ["#6b899c", "solid"],
+    added: ["#63d8d3", "solid"],
+    modified: ["#f5c86b", "solid"],
+    removed: ["#ff8f82", "hollow"],
+    indirect: ["#a9c4dc", "chevron"],
+    unknown: ["#8a99aa", "solid"],
+    typeonly: ["#5e7b91", "chevron"],
+    cycle: ["#e879c8", "solid"],
+    select: ["#eef5fc", "solid"],
+    active: ["#63d8d3", "solid"],
+    out: ["#dce8f5", "solid"],
+    incoming: ["#aa9cff", "solid"],
+  };
+
+  function arrowFor(key) {
+    return key && key in ARROWS ? key : "normal";
+  }
+
+  function arrowPath(shape, color) {
+    if (shape === "solid") return { d: "M 0 1 L 9 5 L 0 9 z", fill: color };
+    const outline = { stroke: color, "stroke-width": "1.4", "stroke-linejoin": "round" };
+    return shape === "hollow"
+      ? { d: "M 1 1.6 L 8.4 5 L 1 8.4 z", fill: "#0b1118", ...outline }
+      : { d: "M 1.5 1.5 L 8.5 5 L 1.5 8.5", fill: "none", ...outline };
+  }
+
   function makeMarkerDefs(prefix) {
     const defs = svgElement("defs");
-    const palette = {
-      normal: "#6b899c",
-      added: "#63d8d3",
-      modified: "#f5c86b",
-      removed: "#ff8f82",
-      stale: "#f5c86b",
-      unknown: "#8a99aa",
-      cycle: "#ff8f82",
-      active: "#63d8d3",
-      incoming: "#aa9cff",
-    };
-    for (const [name, color] of Object.entries(palette)) {
+    for (const [name, [color, shape]] of Object.entries(ARROWS)) {
       const marker = svgElement("marker", {
         id: `${prefix}-arrow-${name}`,
         viewBox: "0 0 10 10",
@@ -1919,10 +2072,36 @@
         markerHeight: "10",
         orient: "auto",
       });
-      marker.appendChild(svgElement("path", { d: "M 0 1 L 9 5 L 0 9 z", fill: color }));
+      marker.appendChild(svgElement("path", arrowPath(shape, color)));
       defs.appendChild(marker);
     }
     return defs;
+  }
+
+  function setLineArrow(line, prefix, active) {
+    const base = line.dataset.arrow;
+    line.setAttribute("marker-end", `url(#${prefix}-arrow-${active && base === "normal" ? "select" : base})`);
+  }
+
+  function appendTag(parent, x, y, text, cls = "", anchor = "start") {
+    const width = Math.round(estimateTextWidth(text, 5.6) + 10);
+    const left = anchor === "end" ? x - width : anchor === "middle" ? x - width / 2 : x;
+    const tag = svgElement("g", { class: `mk-tag ${cls}`.trim(), transform: `translate(${left}, ${y})` });
+    tag.appendChild(svgElement("rect", { width, height: "15", rx: "7.5" }));
+    svgText(tag, width / 2, 10.8, text, "", { "text-anchor": "middle" });
+    parent.appendChild(tag);
+    return width;
+  }
+
+  function appendRings(parent, width, height, radius, withOuter = false) {
+    parent.appendChild(
+      svgElement("rect", { class: "mk-ring", x: -4, y: -4, width: width + 8, height: height + 8, rx: radius + 4 })
+    );
+    if (withOuter) {
+      parent.appendChild(
+        svgElement("rect", { class: "mk-ring-outer", x: -8, y: -8, width: width + 16, height: height + 16, rx: radius + 8 })
+      );
+    }
   }
 
   async function renderGraph(forceFit = false, centerNodeKey = null, preserveAnchor = null) {
@@ -2181,37 +2360,41 @@
 
       const isCycle = sceneData.cycleEdgeKeys.has(bundle.key);
       const isSelected = isGraphSelected("edge", bundle.key);
-      const baseMarker = isCycle ? "cycle" : bundle.status === "same" ? "normal" : bundle.status;
-      const markerKind = isSelected ? "active" : baseMarker;
+      const changed = bundle.status !== "same";
+      const baseMarker = changed ? bundle.status : isCycle ? "cycle" : bundle.typeOnly ? "typeonly" : "normal";
+      const markerKind = isSelected && !changed ? "select" : baseMarker;
       const strokeWidth = (1.4 + Math.min(4.2, Math.log2(bundle.weight) * 1.1)).toFixed(2);
 
+      const classes = ["g-edge", MARKS[bundle.status].cls];
+      if (bundle.typeOnly) classes.push(MARKS.typeonly.cls);
+      if (isCycle) classes.push(MARKS.cycle.cls);
+      if (isSelected) classes.push("is-selected");
       const g = svgElement("g", {
-        class: `g-edge${isSelected ? " is-selected" : ""}`,
+        class: classes.join(" "),
         "data-graph-type": "edge",
         "data-graph-key": bundle.key,
         "data-interactive": "true",
       });
       g.appendChild(svgElement("path", { d, class: "g-edge-hit", tabindex: "0", role: "button", "aria-label": `${plural(bundle.weight, "import")} from ${bundle.source} to ${bundle.target}` }));
-      const classes = ["g-edge-line"];
-      if (bundle.typeOnly) classes.push("is-type-only");
-      if (bundle.status !== "same") classes.push(`is-${bundle.status}`);
-      if (isCycle) classes.push("is-cycle");
       const lineEl = svgElement("path", {
         d,
-        class: classes.join(" "),
-        style: `stroke-width:${strokeWidth}px`,
-        "data-base-marker": baseMarker,
+        class: "g-edge-line",
+        style: `--w:${strokeWidth}px`,
         "marker-end": `url(#graph-arrow-${markerKind})`,
       });
       g.appendChild(lineEl);
+      let tagX = mid.x - 8;
       if (bundle.weight > 1) {
         const label = String(bundle.weight);
         const bw = Math.max(20, label.length * 8 + 10);
         g.appendChild(svgElement("rect", { class: "g-weight-box", x: mid.x - bw / 2, y: mid.y - 9, width: bw, height: 18, rx: "9" }));
         svgText(g, mid.x, mid.y + 3.5, label, "g-weight-text", { "text-anchor": "middle" });
+        tagX = mid.x + bw / 2 + 4;
       }
+      if (bundle.status === "unknown") tagX += appendTag(g, tagX, mid.y - 7.5, MARKS.unknown.glyph) + 3;
+      if (isCycle) appendTag(g, tagX, mid.y - 7.5, MARKS.cycle.glyph, MARKS.cycle.tag);
       edgeLayer.appendChild(g);
-      edgeEls.set(bundle.key, { g, line: lineEl, baseMarker, marker: markerKind });
+      edgeEls.set(bundle.key, { g, line: lineEl, changed, baseMarker, marker: markerKind });
       cullItems.push({ el: g, minX: minX - 24, minY: minY - 24, maxX: maxX + 24, maxY: maxY + 24, hidden: false });
     }
 
@@ -2227,7 +2410,7 @@
         const isCycle = sceneData.cycleNodes.has(item.id);
         const isSelected = isGraphSelected("node", item.id);
         const g = svgElement("g", {
-          class: `g-node is-${item.status}${isCycle ? " is-cycle" : ""}${isSelected ? " is-selected" : ""}`,
+          class: `g-node ${MARKS[item.status].cls}${isCycle ? ` ${MARKS.cycle.cls}` : ""}${isSelected ? " is-selected" : ""}`,
           transform: `translate(${pos.x}, ${pos.y})`,
           tabindex: "0",
           role: "button",
@@ -2237,9 +2420,15 @@
           "aria-label": `${item.label}`,
         });
 
+        const statusGlyph = state.model.compare ? MARKS[item.status].glyph : "";
+        const appendStatus = (cx) => {
+          g.appendChild(svgElement("circle", { class: statusGlyph ? "g-status-badge" : "g-status-dot", cx, cy: "18", r: statusGlyph ? "6.5" : "4" }));
+          if (statusGlyph) svgText(g, cx, 21.5, statusGlyph, "g-status-glyph", { "text-anchor": "middle" });
+        };
         if (item.kind === "package") {
+          appendRings(g, item.width, item.height, 8, true);
           g.appendChild(svgElement("rect", { class: "pkg-card-rect", x: "0", y: "0", width: item.width, height: item.height, rx: "8" }));
-          g.appendChild(svgElement("circle", { class: "g-status-dot", cx: "14", cy: "18", r: "4" }));
+          appendStatus(14);
           svgText(g, 25, 22, truncate(item.label, 21), "g-node-title");
           const expBtn = svgElement("g", {
             class: "g-node-badge",
@@ -2270,8 +2459,9 @@
           const n = item.node;
           const active = n.current || n.base || {};
           const symCount = Object.keys(asRecord(active.symbols)).length;
+          appendRings(g, item.width, item.height, 7, true);
           g.appendChild(svgElement("rect", { class: "file-card-rect", x: "0", y: "0", width: item.width, height: item.height, rx: "7" }));
-          g.appendChild(svgElement("circle", { class: "g-status-dot", cx: "13", cy: "18", r: "4" }));
+          appendStatus(13);
           svgText(g, 23, 22, truncate(item.label, 21), "g-node-title");
           const changeText = (item.status === "modified" && symbolChangeSummary(n.symbolCounts)) || statusLabel(item.status);
           svgText(g, 13, 41, `${n.parseError ? "—" : symCount} symbols${state.model.compare ? ` · ${changeText}` : ""}`, "g-node-meta");
@@ -2281,11 +2471,11 @@
             svgText(g, item.width - 44, 41.5, "Parse error", "g-parse-badge-text", { "text-anchor": "middle" });
           }
         }
+        let tagRight = item.width - 8;
         if (gs.focusOnly && gs.focusAnchor?.type === "node" && gs.focusAnchor.key === item.id) {
-          const badgeX = item.kind === "package" ? item.width - 68 : item.width - 42;
-          g.appendChild(svgElement("rect", { class: "g-anchor-badge", x: badgeX, y: 10, width: "32", height: "16", rx: "8" }));
-          svgText(g, badgeX + 16, 21, "Focus", "g-anchor-badge-text", { "text-anchor": "middle" });
+          tagRight -= appendTag(g, tagRight, -8, MARKS.focus.glyph, MARKS.focus.tag, "end") + 4;
         }
+        if (isCycle) appendTag(g, tagRight, -8, MARKS.cycle.glyph, MARKS.cycle.tag, "end");
         const title = svgElement("title");
         title.textContent = item.kind === "package" ? item.pkgPath : item.path;
         g.appendChild(title);
@@ -3044,7 +3234,7 @@
         head.appendChild(element("span", "dep-path", shortPath));
         const meta = element("span", "dep-meta");
         if (isReexport) meta.appendChild(element("span", "dep-reexport-tag", "re-export"));
-        if (edge.typeOnly) meta.appendChild(element("span", "dep-reexport-tag", "TC"));
+        if (edge.typeOnly) meta.appendChild(element("span", "dep-reexport-tag dep-typeonly-tag", "TC"));
         if (edge.line) meta.appendChild(element("span", "", `L${edge.line}`));
         head.appendChild(meta);
         mainBtn.appendChild(head);
@@ -3213,7 +3403,7 @@
         box.appendChild(element("span", `change-pill ${bundle.status}`, statusLabel(bundle.status)));
       }
       if (bundle.typeOnly) {
-        box.appendChild(element("span", "stale-badge", "TYPE_CHECKING only"));
+        box.appendChild(element("span", "typeonly-badge", "TYPE_CHECKING only"));
       }
 
       if (bundle.weight === 1) {
@@ -4291,7 +4481,15 @@
       entry.g.classList.toggle("is-connected", connected);
       entry.g.classList.toggle("is-incoming", incoming);
       entry.g.classList.toggle("is-outgoing", outgoing);
-      const marker = selected || outgoing ? "active" : incoming ? "incoming" : entry.baseMarker;
+      const marker = entry.changed
+        ? entry.baseMarker
+        : selected || hovered
+          ? "select"
+          : outgoing
+            ? state.model.compare ? "out" : "active"
+            : incoming
+              ? "incoming"
+              : entry.baseMarker;
       if (marker !== entry.marker) {
         entry.marker = marker;
         entry.line.setAttribute("marker-end", `url(#graph-arrow-${marker})`);
@@ -4370,8 +4568,8 @@
       box.appendChild(list);
       return;
     }
-    const isModule = rec.change.scope === "module";
-    box.appendChild(element("span", `change-pill ${mark}`, `${statusLabel(mark)} · ${isModule ? "whole module" : "symbol"}`));
+    const isModule = mark.module;
+    box.appendChild(element("span", `change-pill ${mark.key}`, `${statusLabel(mark.key)} · ${isModule ? "whole module" : "symbol"}`));
     const actions = element("div", "inspector-actions");
     const node = state.model.nodeByPath.get(rec.path);
     const symbolChanged = node && rec.symbol && (asRecord(asRecord(node.diff?.symbols)[rec.symbol]).status || "same") !== "same";
@@ -4420,7 +4618,7 @@
       const reason =
         { missing: "Evidence removed (missing)", unparsed: "Evidence unknown (file does not parse)" }[rec.staleReason] ||
         "Evidence changed (stale)";
-      box.appendChild(element("span", "stale-badge", reason));
+      box.appendChild(element("span", "stale-badge", `${MARKS.stale.short} ${reason}`));
     }
     appendChangeBlock(box, rec);
     box.appendChild(element("div", "inspector-rule"));
@@ -4654,10 +4852,10 @@
       const isSelected =
         (st.selected?.type === "relationship" && st.selected.key === rel.id) ||
         (st.hover?.type === "relationship" && st.hover.key === rel.id);
-      const markerKind = isSelected ? "active" : rel.change ? changeMark(rel) : rel.stale ? "stale" : "normal";
+      const mark = changeMark(rel);
 
       const g = svgElement("g", {
-        class: `i-edge${changeClass(rel)}${isSelected ? " is-selected" : ""}`,
+        class: `i-edge ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
         "data-i-mode": mode,
         "data-i-type": "relationship",
         "data-i-key": rel.id,
@@ -4672,13 +4870,9 @@
           "aria-label": `${rel.label}${rel.stale ? ", evidence changed" : ""}`,
         })
       );
-      g.appendChild(
-        svgElement("path", {
-          d,
-          class: `i-edge-line${rel.stale ? " is-stale" : ""}`,
-          "marker-end": `url(#${mode}-arrow-${markerKind})`,
-        })
-      );
+      const line = svgElement("path", { d, class: "i-edge-line", "data-arrow": arrowFor(mark?.key) });
+      setLineArrow(line, mode, isSelected);
+      g.appendChild(line);
 
       const lbl = (edge.labels || [])[0];
       if (lbl) {
@@ -4699,6 +4893,8 @@
             "text-anchor": "middle",
           });
         });
+        if (mark) appendTag(g, lx + 6, ly - 8, markGlyph(mark, rel));
+        if (rel.stale) appendTag(g, lx + lbl.width - 6, ly - 8, MARKS.stale.short, MARKS.stale.tag, "end");
       }
 
       const sec = (edge.sections || [])[0];
@@ -4733,8 +4929,9 @@
         (st.selected?.type === "node" && st.selected.key === node.id) ||
         (st.hover?.type === "node" && st.hover.key === node.id);
 
+      const mark = changeMark(node);
       const g = svgElement("g", {
-        class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""}${node.stale ? " is-stale" : ""}${changeClass(node)}${isSelected ? " is-selected" : ""}`,
+        class: `i-node kind-${node.kind}${isFocal ? " is-focal" : ""} ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
         transform: `translate(${pos.x + offsetX}, ${pos.y + offsetY})`,
         tabindex: "0",
         role: "button",
@@ -4744,7 +4941,10 @@
         "data-interactive": "true",
       });
 
-      if (mode === "state" && (node.kind === "initial" || node.kind === "final")) {
+      const isCapsule = mode === "state" && (node.kind === "initial" || node.kind === "final");
+      const radius = isCapsule ? 21 : mode === "state" ? 16 : 8;
+      appendRings(g, pos.width, pos.height, radius);
+      if (isCapsule) {
         g.appendChild(
           svgElement("rect", {
             class: "i-node-card",
@@ -4752,21 +4952,12 @@
             y: "0",
             width: pos.width,
             height: pos.height,
-            rx: "21",
+            rx: radius,
           })
         );
-        g.appendChild(
-          svgElement("circle", {
-            cx: "20",
-            cy: "21",
-            r: "7",
-            fill: node.kind === "initial" ? "#63d8d3" : "none",
-            stroke: node.kind === "initial" ? "#63d8d3" : "#ff8f82",
-            "stroke-width": "2.2",
-          })
-        );
+        g.appendChild(svgElement("circle", { class: "i-kind-icon", cx: "20", cy: "21", r: "7", "stroke-width": "2.2" }));
         if (node.kind === "final") {
-          g.appendChild(svgElement("circle", { cx: "20", cy: "21", r: "3.5", fill: "#ff8f82" }));
+          g.appendChild(svgElement("circle", { class: "i-kind-icon-dot", cx: "20", cy: "21", r: "3.5" }));
         }
         svgText(g, 36, 17, cfg.kinds[node.kind], "i-node-kind");
         svgText(g, 36, 32, truncate(node.label, 14), "i-node-title");
@@ -4778,7 +4969,7 @@
             y: "0",
             width: pos.width,
             height: pos.height,
-            rx: mode === "state" ? "16" : "8",
+            rx: radius,
           })
         );
         let textX = 14;
@@ -4798,12 +4989,7 @@
             : cfg.kinds[node.kind] || node.kind;
         svgText(g, textX, 20, kindLabel, "i-node-kind");
 
-        if (node.stale) {
-          g.appendChild(
-            svgElement("rect", { class: "i-stale-pill", x: pos.width - 54, y: 9, width: "42", height: "14", rx: "7" })
-          );
-          svgText(g, pos.width - 33, 19, "STALE", "i-stale-text", { "text-anchor": "middle" });
-        }
+        if (node.stale) appendTag(g, pos.width - 10, 8, MARKS.stale.glyph, MARKS.stale.tag, "end");
 
         const titleLines = wrapLines(node.label, 25, 2);
         titleLines.forEach((line, idx) => svgText(g, 14, 42 + idx * 16, line, "i-node-title"));
@@ -4825,6 +5011,7 @@
           descLines.forEach((line, idx) => svgText(g, 14, bodyTop + 10 + idx * 14, line, "i-node-desc"));
         }
       }
+      if (mark) appendTag(g, 10, -8, markGlyph(mark, node));
       nodeLayer.appendChild(g);
     }
 
@@ -4846,6 +5033,8 @@
         (st.selected?.type === t && st.selected.key === k) ||
         (st.hover?.type === t && st.hover.key === k);
       el.classList.toggle("is-selected", active);
+      const line = el.querySelector(".i-edge-line");
+      if (line) setLineArrow(line, mode, active);
     }
     if (syncUrl && state.mode === mode) syncUrlHash();
   }
@@ -5005,9 +5194,10 @@
         ? `M ${x1} ${y} C ${x1 + 78} ${y - 24}, ${x1 + 78} ${y + 24}, ${x1} ${y + 34}`
         : `M ${x1} ${y} L ${x2} ${y}`;
       const isSelected = state.sequence.step === idx;
+      const mark = changeMark(step);
 
       const g = svgElement("g", {
-        class: `sequence-step${changeClass(step)}${isSelected ? " is-selected" : ""}`,
+        class: `sequence-step ${markClass(mark)}${isSelected ? " is-selected" : ""}`,
         "data-step-index": String(idx),
         "data-interactive": "true",
       });
@@ -5020,32 +5210,19 @@
           "aria-label": `Step ${idx + 1}: ${step.label}`,
         })
       );
-      g.appendChild(
-        svgElement("path", {
-          d,
-          class: `sequence-arrow${step.stale ? " stale" : ""}`,
-          "marker-end": `url(#seq-arrow-${step.change ? changeMark(step) : step.stale ? "stale" : "normal"})`,
-        })
-      );
-      if (isSelf) {
-        svgText(g, x1 + 66, y + 4, `${idx + 1}. ${truncate(step.label, 30)}`, "sequence-label", {
-          "text-anchor": "start",
-        });
-        svgText(g, x1 + 66, y + 20, truncate(step.symbol || step.path, 30), "sequence-path", {
-          "text-anchor": "start",
-        });
-      } else {
-        const midX = (x1 + x2) / 2;
-        svgText(g, midX, y - 10, `${idx + 1}. ${truncate(step.label, 38)}`, "sequence-label", {
-          "text-anchor": "middle",
-        });
-        svgText(g, midX, y + 17, truncate(step.symbol || step.path, 36), "sequence-path", {
-          "text-anchor": "middle",
-        });
-      }
+      const arrow = svgElement("path", { d, class: "sequence-arrow", "data-arrow": arrowFor(mark?.key) });
+      setLineArrow(arrow, "seq", isSelected);
+      g.appendChild(arrow);
+      const labelX = isSelf ? x1 + 66 : (x1 + x2) / 2;
+      const anchor = { "text-anchor": isSelf ? "start" : "middle" };
+      const label = svgText(g, labelX, isSelf ? y + 4 : y - 10, "", "sequence-label", anchor);
+      if (mark) label.appendChild(svgElement("tspan", { class: "mk-glyph" })).textContent = `${markGlyph(mark, step)} `;
+      label.append(`${idx + 1}. ${truncate(step.label, isSelf ? 30 : 38)}`);
+      if (step.stale) label.appendChild(svgElement("tspan", { class: "stale-glyph" })).textContent = ` ${MARKS.stale.glyph}`;
+      svgText(g, labelX, isSelf ? y + 20 : y + 17, truncate(step.symbol || step.path, isSelf ? 30 : 36), "sequence-path", anchor);
       scene.appendChild(g);
 
-      const btn = element("button", `step-button${changeClass(step)}`);
+      const btn = element("button", `step-button ${markClass(mark)}`);
       btn.type = "button";
       btn.dataset.stepIndex = String(idx);
       btn.setAttribute("aria-current", String(isSelected));
@@ -5076,7 +5253,9 @@
     const svg = $("sequence-svg");
     const stepList = $("step-list");
     for (const el of svg.querySelectorAll(".sequence-step")) {
-      el.classList.toggle("is-selected", Number(el.dataset.stepIndex) === state.sequence.step);
+      const selected = Number(el.dataset.stepIndex) === state.sequence.step;
+      el.classList.toggle("is-selected", selected);
+      setLineArrow(el.querySelector(".sequence-arrow"), "seq", selected);
     }
     let activeBtn = null;
     for (const btn of stepList.querySelectorAll(".step-button")) {
@@ -5364,6 +5543,16 @@
           rx: "5",
         })
       );
+      g.appendChild(
+        svgElement("rect", {
+          class: "mk-ring",
+          x: "4",
+          y: "4",
+          width: Math.max(0, pos.width - 8),
+          height: Math.max(0, pos.height - 8),
+          rx: "3",
+        })
+      );
       if (pos.width >= 68 && pos.height >= 34) {
         svgText(g, 9, 20, truncate(entry.name, Math.max(6, Math.floor((pos.width - 14) / 7))), "treemap-cell-title");
       }
@@ -5600,8 +5789,10 @@
         button.type = "button";
         const strip = element("span", "changes-strip");
         for (const cell of card.cells) {
-          const mark = element("span", `changes-cell cell-${cell.kind}`);
-          mark.title = cell.kind === "none" ? cell.label : `${cell.label} · ${cell.kind}`;
+          const mark = element("span", `changes-cell ${markClass(cell.mark)}`);
+          mark.title = cell.mark
+            ? `${cell.label} · ${cell.mark.key}${cell.mark.module ? " · whole module" : ""}`
+            : cell.label;
           strip.appendChild(mark);
         }
         button.append(
@@ -6027,6 +6218,8 @@
 
   function renderAll() {
     state.model = deriveModel(state.payload);
+    document.documentElement.classList.toggle("is-diff", state.model.compare);
+    renderLegends();
     settleModeForPayload();
     renderProjectIdentity();
     renderMetricsAndNotice();
@@ -6330,6 +6523,10 @@
   bindSequenceEvents();
   for (const mode of INTERPRETED_MODES) bindInterpretedEvents(mode);
   bindTreemapEvents();
+  $("mk-defs").appendChild(makeMarkerDefs("legend"));
+  for (const btn of document.querySelectorAll("[data-legend-toggle]")) {
+    btn.addEventListener("click", () => setLegendOpen(!state.legendOpen));
+  }
 
   if (EMBED) {
     document.documentElement.classList.add("is-embed");
