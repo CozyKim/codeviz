@@ -149,7 +149,7 @@ Requirements: Python 3.10 or later and a browser. There are no third-party Pytho
 git clone https://github.com/CozyKim/codeviz.git ~/.claude/skills/codeviz
 ```
 
-Then ask your agent for `codeviz init` in a Python project. It runs the static analysis, reads the code, writes the interpreted diagrams with evidence, and opens the viewer. After later code changes, ask for `codeviz update`. The agent then reads only the changed code and the stale views, and updates those views in place. The agent-facing procedure and JSON schemas are in [SKILL.md](SKILL.md).
+Then ask your agent for `codeviz init` in a Python project. It runs the static analysis, reads the code, writes the interpreted diagrams with evidence, and opens the viewer. After later code changes, ask for `codeviz update`. The agent then reads only the changed code and the stale views, and updates those views in place. The agent-facing procedure, JSON schemas, and writing guidelines are in [SKILL.md](SKILL.md).
 
 **As a plain CLI**
 

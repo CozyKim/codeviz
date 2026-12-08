@@ -100,7 +100,7 @@ python3 <skill-dir>/scripts/codeviz.py --project <root> --refresh <TYPE> [--inpu
 python3 <skill-dir>/scripts/codeviz.py --project <root> [--diff [--base <rev>] [--raw-impacts]] --export <out.html>
 ```
 
-For the detailed JSON schemas and the reporting procedure, see [SKILL.md](../SKILL.md).
+For the detailed JSON schemas, writing guidelines, and reporting procedure, see [SKILL.md](../SKILL.md).
 
 ## 5. JSON contract, evidence status, and diff
 

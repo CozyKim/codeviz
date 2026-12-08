@@ -2,6 +2,16 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] - 2026-12-08
+
+### Added
+
+- Added `Writing labels and descriptions` and diff-friendly update rules to `SKILL.md` for `--refresh` and `codeviz update` (covering abstraction level, canvas-fit length limits, consistent terminology, and preserving unchanged `id`, `label`, and `description` text so `--diff` highlights real behavioral changes).
+
+### Changed
+
+- Streamlined `SKILL.md` by removing duplicated rules and delegating detailed viewer UI behavior to `references/design.md`.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added
