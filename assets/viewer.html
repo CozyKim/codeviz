@@ -125,6 +125,7 @@
           </select>
           <span id="focus-anchor-pill" class="focus-anchor-pill" hidden><span id="focus-anchor-label"></span><button id="focus-anchor-clear" type="button" aria-label="Clear focus">✕</button></span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="graph-summary">Waiting</span>
         </div>
         <div class="sub-toolbar" id="graph-drillbar" hidden>
@@ -161,6 +162,7 @@
           <button id="treemap-up" class="chip-btn" type="button">Up one folder</button>
           <nav id="treemap-breadcrumb" class="breadcrumb" aria-label="Treemap path"></nav>
           <button id="treemap-toggle-tests" class="chip-btn" type="button" aria-pressed="false">Hide tests</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="treemap-summary">Waiting</span>
         </div>
         <div class="split-layout">
@@ -190,6 +192,7 @@
             <label class="version-pick" data-version-b>B <select data-version-pick="b" title="Version B: the later side of Diff"></select></label>
           </span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="sequence-summary">Waiting</span>
         </div>
         <div class="view-banner" data-diagram-mode-line hidden></div>
@@ -231,6 +234,7 @@
             <label class="version-pick" data-version-b>B <select data-version-pick="b" title="Version B: the later side of Diff"></select></label>
           </span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="context-summary">Waiting</span>
         </div>
         <div class="view-banner" data-diagram-mode-line hidden></div>
@@ -269,6 +273,7 @@
             <label class="version-pick" data-version-b>B <select data-version-pick="b" title="Version B: the later side of Diff"></select></label>
           </span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="dataflow-summary">Waiting</span>
         </div>
         <div class="view-banner" data-diagram-mode-line hidden></div>
@@ -307,6 +312,7 @@
             <label class="version-pick" data-version-b>B <select data-version-pick="b" title="Version B: the later side of Diff"></select></label>
           </span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="domain-summary">Waiting</span>
         </div>
         <div class="view-banner" data-diagram-mode-line hidden></div>
@@ -345,6 +351,7 @@
             <label class="version-pick" data-version-b>B <select data-version-pick="b" title="Version B: the later side of Diff"></select></label>
           </span>
           <button class="chip-btn" type="button" data-legend-toggle aria-pressed="false">Legend</button>
+          <button class="chip-btn" type="button" data-export-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" disabled>Export</button>
           <span class="toolbar-summary" id="state-summary">Waiting</span>
         </div>
         <div class="view-banner" data-diagram-mode-line hidden></div>
@@ -368,6 +375,11 @@
       </section>
     </main>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="export-menu" class="export-menu" role="menu" aria-label="Export diagram" hidden>
+      <button type="button" role="menuitem" data-export-format="png">PNG</button>
+      <button type="button" role="menuitem" data-export-format="svg">SVG</button>
+      <button type="button" role="menuitem" data-export-format="html">HTML</button>
+    </div>
   </div>
 
   <dialog id="diff-dialog" class="diff-dialog" aria-labelledby="diff-dialog-title">

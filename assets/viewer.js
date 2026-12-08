@@ -1555,21 +1555,28 @@
     return svg;
   }
 
-  function renderLegends() {
+  function legendRows(screen) {
     const version = shownVersion();
+    const shown = screen === "graph" ? "current" : screen === "changes" && version === "base" ? "diff" : version;
+    const rows = [];
+    for (const [key, row] of Object.entries(MARKS)) {
+      const label = legendLabel(row, screen);
+      if (!label || (row.diff && !state.model.compare)) continue;
+      if (shown === "current" ? row.diagram : shown === "diff" ? row.diff : row.diff || row.diagram) continue;
+      rows.push([key, row, label]);
+    }
+    return rows;
+  }
+
+  function renderLegends() {
     for (const box of document.querySelectorAll("[data-legend]")) {
       const screen = box.dataset.legend;
-      const entries = [];
-      const shown = screen === "graph" ? "current" : screen === "changes" && version === "base" ? "diff" : version;
-      for (const [key, row] of Object.entries(MARKS)) {
-        const label = legendLabel(row, screen);
-        if (!label || (row.diff && !state.model.compare)) continue;
-        if (shown === "current" ? row.diagram : shown === "diff" ? row.diff : row.diff || row.diagram) continue;
+      const entries = legendRows(screen).map(([key, row, label]) => {
         const entry = element("span", "legend-entry");
         if (row.title) entry.title = row.title;
         entry.append(legendSample(screen, key, row), element("span", "legend-label", label));
-        entries.push(entry);
-      }
+        return entry;
+      });
       box.replaceChildren(...entries);
     }
   }
@@ -7137,6 +7144,312 @@
     });
   }
 
+  const DIAGRAM_NAMES = { graph: "Dependency graph", treemap: "Size treemap", ...VIEW_MODE_LABELS };
+  const EXPORT_PAD = 24;
+  const EXPORT_INHERITED_STYLES = {
+    fill: "rgb(0, 0, 0)",
+    stroke: "none",
+    "stroke-width": "1px",
+    "stroke-dasharray": "none",
+    "stroke-linecap": "butt",
+    "font-family": "",
+    "font-size": "16px",
+    "font-weight": "400",
+    "letter-spacing": "normal",
+    "text-anchor": "start",
+    visibility: "visible",
+  };
+  const EXPORT_OWN_STYLES = { opacity: "1", filter: "none", "text-decoration-line": "none" };
+  const EXPORT_DROPPED_ATTRS = /^(id|class|style|tabindex|role|aria-.*|data-.*)$/;
+  const EXPORT_SKIPPED = ".g-edge-hit, .i-edge-hit, .sequence-hit";
+  const PNG_MAX_SIDE = 16384;
+  const PNG_MAX_AREA = 16777216;
+
+  function styledCopy(live, inherited = EXPORT_INHERITED_STYLES) {
+    const computed = getComputedStyle(live);
+    if (computed.display === "none" || live.matches(EXPORT_SKIPPED)) return null;
+    const copy = live.cloneNode(false);
+    for (const { name } of [...copy.attributes]) {
+      if (EXPORT_DROPPED_ATTRS.test(name)) copy.removeAttribute(name);
+    }
+    const own = {};
+    for (const [prop, parentValue] of Object.entries(inherited)) {
+      own[prop] = computed.getPropertyValue(prop);
+      if (own[prop] !== parentValue || live.hasAttribute(prop)) copy.style.setProperty(prop, own[prop]);
+    }
+    for (const [prop, initial] of Object.entries(EXPORT_OWN_STYLES)) {
+      const value = computed.getPropertyValue(prop);
+      if (value !== initial) copy.style.setProperty(prop, value);
+    }
+    for (const child of live.childNodes) {
+      const childCopy = child.nodeType === Node.ELEMENT_NODE ? styledCopy(child, own) : child.cloneNode(false);
+      if (childCopy) copy.appendChild(childCopy);
+    }
+    return copy;
+  }
+
+  function revealFullDetail(svg) {
+    const culled = [...svg.querySelectorAll(".g-culled")];
+    const zoomed = ["is-zoom-far", "is-zoom-overview"].filter((cls) => svg.classList.contains(cls));
+    for (const el of culled) el.classList.remove("g-culled");
+    svg.classList.remove(...zoomed);
+    return () => {
+      for (const el of culled) el.classList.add("g-culled");
+      svg.classList.add(...zoomed);
+    };
+  }
+
+  function exportText(parent, text, attrs) {
+    const node = svgElement("text", attrs);
+    node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function snapshotDiagram(mode) {
+    const svg = $(`${mode}-svg`);
+    const scene = svg.querySelector(".canvas-scene");
+    const restore = revealFullDetail(svg);
+    let diagram;
+    let box;
+    try {
+      diagram = styledCopy(scene || svg);
+      const bbox = scene?.getBBox();
+      box = scene ? { x: bbox.x - 16, y: bbox.y - 16, width: bbox.width + 32, height: bbox.height + 32 } : svg.viewBox.baseVal;
+    } finally {
+      restore();
+    }
+    if (!scene) {
+      diagram.setAttribute("width", box.width);
+      diagram.setAttribute("height", box.height);
+    }
+
+    const host = document.body.appendChild(element("div"));
+    const legend = legendRows(mode).map(([key, row, label]) => {
+      const sample = host.appendChild(legendSample(mode, key, row));
+      return { sample: styledCopy(sample), sampleWidth: parseFloat(sample.style.width), label };
+    });
+    host.remove();
+
+    const view = mode in VIEW_MODE_LABELS ? rawShownView(mode) : null;
+    const name = DIAGRAM_NAMES[mode];
+    const scope = { graph: state.graph.drillPath, treemap: state.treemap.path }[mode];
+    const modeLine = $(`${mode}-panel`).querySelector("[data-diagram-mode-line]");
+    const project = state.payload.projectName;
+    const title = view ? viewLabel(view) : scope ? `${name} · ${scope}` : name;
+    const subtitles = [[project, name].filter(Boolean).join(" · "), modeLine && !modeLine.hidden ? modeLine.textContent : ""];
+
+    const tokens = getComputedStyle(document.documentElement);
+    const background = getComputedStyle($(`${mode}-stage`)).backgroundColor;
+    const out = svgElement("svg", { "font-family": tokens.getPropertyValue("--mono").trim() });
+    const backdrop = svgElement("rect", { width: "100%", height: "100%", fill: background });
+    const titleText = exportText(out, title, { fill: tokens.getPropertyValue("--ink"), "font-size": "16", "font-weight": "650" });
+    const subtitleTexts = subtitles
+      .filter(Boolean)
+      .map((text) => exportText(out, text, { fill: tokens.getPropertyValue("--muted"), "font-size": "11" }));
+    const legendGroup = svgElement("g");
+    for (const entry of legend) {
+      entry.text = exportText(legendGroup, entry.label, {
+        fill: tokens.getPropertyValue("--muted"),
+        "font-size": "11",
+        "dominant-baseline": "central",
+      });
+    }
+    out.append(legendGroup);
+    document.body.appendChild(out);
+    const headerWidth = Math.max(...[titleText, ...subtitleTexts].map((node) => node.getComputedTextLength()));
+    for (const entry of legend) entry.width = entry.sampleWidth + 6 + entry.text.getComputedTextLength();
+    out.remove();
+
+    let y = EXPORT_PAD + 16;
+    titleText.setAttribute("x", EXPORT_PAD);
+    titleText.setAttribute("y", y);
+    for (const node of subtitleTexts) {
+      y += 18;
+      node.setAttribute("x", EXPORT_PAD);
+      node.setAttribute("y", y);
+    }
+    y += 20;
+    const placed = svgElement("g", { transform: `translate(${EXPORT_PAD - box.x}, ${y - box.y})` });
+    placed.appendChild(diagram);
+    y += box.height;
+
+    const rowLimit = Math.max(box.width, headerWidth, 480);
+    let legendWidth = 0;
+    let x = 0;
+    let rowTop = 0;
+    for (const entry of legend) {
+      if (x && x + entry.width > rowLimit) {
+        x = 0;
+        rowTop += 30;
+      }
+      for (const [attr, value] of Object.entries({ x, y: rowTop, width: entry.sampleWidth, height: 26, overflow: "visible" })) {
+        entry.sample.setAttribute(attr, value);
+      }
+      entry.text.setAttribute("x", x + entry.sampleWidth + 6);
+      entry.text.setAttribute("y", rowTop + 13);
+      legendGroup.appendChild(entry.sample);
+      x += entry.width;
+      legendWidth = Math.max(legendWidth, x);
+      x += 16;
+    }
+    if (legend.length) {
+      legendGroup.setAttribute("transform", `translate(${EXPORT_PAD}, ${y + 16})`);
+      y += 16 + rowTop + 26;
+    }
+
+    const width = Math.ceil(EXPORT_PAD * 2 + Math.max(box.width, headerWidth, legendWidth));
+    const height = Math.ceil(y + EXPORT_PAD);
+    out.setAttribute("width", width);
+    out.setAttribute("height", height);
+    out.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    out.prepend(backdrop);
+    out.insertBefore(placed, legendGroup);
+
+    const defs = svgElement("defs");
+    const refs = new Set();
+    for (const el of out.querySelectorAll("*")) {
+      for (const attr of el.attributes) {
+        for (const match of attr.value.matchAll(/url\("?#([^")]+)"?\)/g)) refs.add(match[1]);
+      }
+    }
+    for (const id of refs) {
+      const def = document.getElementById(id);
+      if (def) defs.appendChild(def.cloneNode(true));
+    }
+    out.prepend(defs);
+
+    const fileBase = [project, mode, view?.name]
+      .filter(Boolean)
+      .join("-")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}._]+/gu, "-")
+      .replace(/^-+|-+$/g, "");
+    return { fileBase: fileBase || mode, title, background, svg: out, width, height };
+  }
+
+  function svgBlob(snapshot) {
+    return new Blob([new XMLSerializer().serializeToString(snapshot.svg)], { type: "image/svg+xml" });
+  }
+
+  async function pngBlob(snapshot) {
+    const { width, height } = snapshot;
+    const scale = Math.min(2, PNG_MAX_SIDE / width, PNG_MAX_SIDE / height, Math.sqrt(PNG_MAX_AREA / (width * height)));
+    const canvas = element("canvas");
+    canvas.width = Math.floor(width * scale);
+    canvas.height = Math.floor(height * scale);
+    const url = URL.createObjectURL(svgBlob(snapshot));
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (scale < 1) {
+      showToast(`The PNG is ${Math.round(scale * 100)}% of full size because of the browser canvas limit. Export SVG for full size.`);
+    }
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("the browser could not encode the PNG"))), "image/png");
+    });
+  }
+
+  function htmlBlob(snapshot) {
+    const doc = document.implementation.createHTMLDocument(snapshot.title);
+    doc.documentElement.lang = "en";
+    const charset = doc.createElement("meta");
+    charset.setAttribute("charset", "utf-8");
+    const viewport = doc.createElement("meta");
+    viewport.name = "viewport";
+    viewport.content = "width=device-width, initial-scale=1";
+    const style = doc.createElement("style");
+    style.textContent = `html, body { margin: 0; background: ${snapshot.background}; } svg { display: block; width: 100%; height: auto; }`;
+    doc.head.prepend(charset, viewport);
+    doc.head.append(style);
+    doc.body.appendChild(doc.importNode(snapshot.svg, true));
+    return new Blob([`<!doctype html>\n${doc.documentElement.outerHTML}`], { type: "text/html" });
+  }
+
+  const EXPORT_FORMATS = {
+    png: { ext: "png", blob: pngBlob },
+    svg: { ext: "svg", blob: svgBlob },
+    html: { ext: "html", blob: htmlBlob },
+  };
+
+  async function exportDiagram(mode, format) {
+    const { ext, blob } = EXPORT_FORMATS[format];
+    try {
+      const snapshot = snapshotDiagram(mode);
+      const url = URL.createObjectURL(await blob(snapshot));
+      const link = element("a");
+      link.href = url;
+      link.download = `${snapshot.fileBase}.${ext}`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      showToast(`Export failed: ${asText(error?.message, "unknown error")}`);
+    }
+  }
+
+  function bindExportMenu() {
+    const menu = $("export-menu");
+    const items = [...menu.querySelectorAll("[data-export-format]")];
+    let opener = null;
+    const close = (refocus) => {
+      if (!opener) return;
+      menu.hidden = true;
+      opener.setAttribute("aria-expanded", "false");
+      if (refocus) opener.focus();
+      opener = null;
+    };
+    for (const btn of document.querySelectorAll("[data-export-toggle]")) {
+      const svg = $(`${btn.closest(".panel").id.replace(/-panel$/, "")}-svg`);
+      new MutationObserver(() => {
+        btn.disabled = !svg.querySelector(".canvas-scene, .treemap-cell");
+        if (btn.disabled && opener === btn) close(false);
+      }).observe(svg, { childList: true });
+      btn.addEventListener("click", () => {
+        if (opener === btn) {
+          close(false);
+          return;
+        }
+        close(false);
+        opener = btn;
+        const rect = btn.getBoundingClientRect();
+        menu.style.left = `${rect.left}px`;
+        menu.style.top = `${rect.bottom + 4}px`;
+        menu.hidden = false;
+        btn.setAttribute("aria-expanded", "true");
+        items[0].focus();
+      });
+    }
+    menu.addEventListener("click", (event) => {
+      const item = event.target.closest("[data-export-format]");
+      if (!item || !opener) return;
+      const mode = opener.closest(".panel").id.replace(/-panel$/, "");
+      close(true);
+      exportDiagram(mode, item.dataset.exportFormat);
+    });
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+      }
+    });
+    menu.addEventListener("focusout", (event) => {
+      if (!menu.contains(event.relatedTarget) && event.relatedTarget !== opener) close(false);
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (!event.target.closest?.("#export-menu, [data-export-toggle]")) close(false);
+    });
+  }
+
   function renderActiveMode(forceFit = false) {
     if (!state.payload) return Promise.resolve();
     if (state.mode === "changes") {
@@ -7488,6 +7801,7 @@
   bindSequenceEvents();
   for (const mode of INTERPRETED_MODES) bindInterpretedEvents(mode);
   bindTreemapEvents();
+  bindExportMenu();
   $("mk-defs").appendChild(makeMarkerDefs("legend"));
   for (const btn of document.querySelectorAll("[data-legend-toggle]")) {
     btn.addEventListener("click", () => setLegendOpen(!state.legendOpen));

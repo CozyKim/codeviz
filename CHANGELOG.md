@@ -2,6 +2,12 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-08
+
+### Added
+
+- Each diagram tab has an **Export** button that saves the diagram on its own as **PNG**, **SVG**, or a standalone **HTML** page. The file holds the whole diagram as it is drawn now, whatever part the viewport shows, with a title, a subtitle naming the project and the diagram (and the **Diff** or **Base** line when it shows), and the same legend as the screen. The export runs in the browser, so it also works in an `--export` file with no network. PNG is drawn at 2x, and a diagram too large for the browser canvas is drawn smaller, with a toast that suggests SVG.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

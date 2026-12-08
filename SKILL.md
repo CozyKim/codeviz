@@ -40,6 +40,7 @@ Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with
 - The edge inspector in `#graph` lists the imports behind an edge and the `__init__.py` files that each re-exported name came through. Each module path selects that module in the graph. Each imported class or function opens its source popup, or its diff popup when it changed. Constants and names from outside the project stay plain text.
 - **Focus on selection** (`F`) in `#graph` keeps the selected module and its neighbors, at **1-hop** or **2-hop**. A module that imports through package re-exports is one hop from the module that defines the name.
 - In `#treemap`, area is the raw byte size of each `.py` file. With `--diff`, deleted files also appear.
+- Every diagram tab, `#graph` and `#treemap` included, has an **Export** button with **PNG**, **SVG**, and **HTML**. It saves the whole diagram in its current state (filters, expanded packages, selection, and the **Current**, **Diff**, or **Base** mode), with a title and the screen's legend, in the browser. When the user wants to share one diagram rather than the whole viewer, point them to it.
 
 ## `codeviz init` procedure
 
