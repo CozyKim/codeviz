@@ -582,12 +582,14 @@ button.import-tag.import-more { border-style: dashed; background: transparent; c
 :where(.is-diff) .i-node:is(.kind-entity, .kind-state) { --kind: #5b84a1; }
 :where(.is-diff) .i-node.kind-final { --kind-fill: #1a2029; --kind: #76889c; }
 
-.i-node-kind { fill: #8ba0b4; font: 700 9px/1 var(--mono); letter-spacing: .07em; }
-.i-node.is-focal .i-node-kind, .i-node.kind-process .i-node-kind, .i-node.kind-initial .i-node-kind { fill: var(--cyan); }
-.i-node.kind-person .i-node-kind, .i-node.kind-external .i-node-kind, .i-node.kind-value .i-node-kind { fill: var(--violet); }
-.i-node.kind-store .i-node-kind { fill: #8fe1bd; }
-.i-node.kind-final .i-node-kind { fill: var(--coral); }
-:where(.is-diff) .i-node:is(.is-focal, .kind-process, .kind-initial, .kind-final) .i-node-kind { fill: #9fb6c8; }
+.i-node { --kind-label: #8ba0b4; }
+.i-node:is(.is-focal, .kind-process, .kind-initial) { --kind-label: var(--cyan); }
+.i-node:is(.kind-person, .kind-external, .kind-value) { --kind-label: var(--violet); }
+.i-node.kind-store { --kind-label: #8fe1bd; }
+.i-node.kind-final { --kind-label: var(--coral); }
+:where(.is-diff) .i-node:is(.is-focal, .kind-process, .kind-initial, .kind-final) { --kind-label: #9fb6c8; }
+.i-node-kind { fill: var(--kind-label); font: 700 9px/1 var(--mono); letter-spacing: .07em; }
+.i-node-icon { color: var(--kind-label); }
 .i-node.kind-initial .i-kind-icon { fill: var(--cyan); stroke: var(--cyan); }
 .i-node.kind-final .i-kind-icon { fill: none; stroke: var(--coral); }
 .i-kind-icon-dot { fill: var(--coral); }

@@ -12,7 +12,7 @@ codeviz is an agent skill (for Claude Code and other agents that read `SKILL.md`
 python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 ```
 
-`--export` writes **a single self-contained HTML file**. The viewer, styles, the ELK layout engine, and all analysis data are inlined into it.
+`--export` writes **a single self-contained HTML file**. The viewer, styles, the ELK layout engine, the node icons, and all analysis data are inlined into it.
 
 - **No server, no install, no network.** Double-click the file and it opens in any modern browser, even offline.
 - **Easy to share.** Attach it to a pull request, an issue, a chat thread, or an email, or drop it on any static host.
@@ -34,6 +34,8 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 | State machine | Agent, with code evidence | Which events and conditions change an object's state? |
 
 Every diagram except the size treemap has a **Legend** button that names the colors, lines, and tags it uses.
+
+A node in a system context, data flow, domain model, or state machine can show an icon in its header: a bundled generic icon such as `database`, `server`, or `user`, a bundled technology logo such as `postgresql`, `redis`, or `apachekafka`, or your own `.svg` or `.png` file in `.codeviz/icons/`. Your own file wins over a bundled icon of the same name. `codeviz.py icons` lists every name you can use.
 
 ### Dependency graph
 
@@ -111,7 +113,7 @@ The marks above show whether the code behind a diagram changed. The **Current**,
 In a Git repository with at least one commit, every `--refresh` keeps a copy of the view that it saves in `.codeviz/history/`. You do nothing extra. With `--diff`, codeviz finds the version of each saved view at the `--base` revision and pairs its steps, nodes, and relationships with the current ones. The control sits in the **BUSINESS VIEWS** header and in the toolbar of each agent-made diagram, and all copies share one setting. **Current** draws the diagram as it is now, with the code change marks. **Diff** draws both versions as one diagram with the marks below. **Base** draws the version at the base on its own, as it was saved, with no marks.
 
 - Cyan `+` marks an item that was added to the diagram.
-- Yellow `~` marks an item whose label, kind, description, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field. A changed label also shows on the canvas: the old label, struck through and faded, sits next to the new one.
+- Yellow `~` marks an item whose label, kind, description, icon, attributes, cardinality, or focal system changed. The inspector shows the old and new value of each changed field. A changed label also shows on the canvas: the old label, struck through and faded, sits next to the new one.
 - Coral `−` marks an item that was removed from the diagram. It stays on the canvas as a faded, dashed ghost. A removed step has no number.
 - Violet `↕` marks a step that moved in the call order. A step that only shifted because another step was added or removed before it does not count as moved.
 - Unchanged items fade. An edit to evidence alone, such as a new path or symbol, marks nothing.
@@ -132,7 +134,7 @@ When copies were saved at the base commit with no uncommitted Python changes, th
 
 The agent-made diagrams are not free-form drawings. Each step, node, and relationship carries evidence: a file `path` and an optional Python `symbol`.
 
-- `--refresh <type>` validates every path and symbol before it saves a view, and records a SHA-256 hash of the code it points to.
+- `--refresh <type>` validates every path and symbol before it saves a view, and records a SHA-256 hash of the code it points to. It also rejects a node icon whose name matches no bundled icon and no file in `.codeviz/icons/`, and suggests close names.
 - When that code changes or disappears later, the viewer marks the item `stale` (`modified`, `missing`, or `unparsed` when the file no longer parses). When its description changed too, a **Changed** button opens a diff of the saved and current text.
 - The agent skips a diagram type when the project has no evidence for it, instead of inventing one.
 
@@ -166,6 +168,7 @@ python3 scripts/codeviz.py --project <root> --diff --raw-impacts      # also cou
 python3 scripts/codeviz.py --project <root> --refresh <type> --input view.json   # validate and save a diagram
 python3 scripts/codeviz.py inspect --project <root> --symbols          # light listing of files and symbols
 python3 scripts/codeviz.py changes --project <root> [--base <rev>]      # stale views + code changes since HEAD (or <rev>), as JSON
+python3 scripts/codeviz.py icons --project <root>                       # node icon names: bundled generic, bundled brand, and custom, as JSON
 ```
 
 `<type>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Output is stored in `<root>/.codeviz/`, which ignores itself in Git.
@@ -175,7 +178,7 @@ Each viewer shows its project name in the top bar and the browser tab title, so 
 ## How it works
 
 - **Never runs your code.** `analysis_engine.py` parses the source with `ast` and `tokenize`. It does not import or execute the target project. `--diff` reads Git blobs directly and does not touch your working tree.
-- **Local only.** The live viewer listens on `127.0.0.1` and accepts only loopback `Host` headers. Its source endpoint answers only for modules and symbols in the scanned graph, so it cannot read other files. The graph layout runs in the browser with a bundled copy of [elkjs](https://github.com/kieler/elkjs), so nothing loads from a CDN.
+- **Local only.** The live viewer listens on `127.0.0.1` and accepts only loopback `Host` headers. Its source endpoint answers only for modules and symbols in the scanned graph, so it cannot read other files. The graph layout runs in the browser with a bundled copy of [elkjs](https://github.com/kieler/elkjs), so nothing loads from a CDN. The node icons are bundled in the same way.
 - **No daemon, no hidden LLM calls.** The static views come from the CLI. The interpreted views come from your coding agent, through `--refresh`.
 
 The full design is in [references/design.md](references/design.md).
@@ -188,4 +191,4 @@ python3 -m unittest discover -s tests
 
 ## License
 
-[Apache-2.0](LICENSE). The bundled `assets/vendor/elk.bundled.js` ([elkjs](https://github.com/kieler/elkjs)) is under [EPL-2.0](assets/vendor/LICENSE-elkjs.md). The example in `examples/` is generated from [psf/requests](https://github.com/psf/requests) (Apache-2.0).
+[Apache-2.0](LICENSE). The bundled `assets/vendor/elk.bundled.js` ([elkjs](https://github.com/kieler/elkjs)) is under [EPL-2.0](assets/vendor/LICENSE-elkjs.md). The node icons in `assets/vendor/icons.json` come from [Lucide](https://lucide.dev) under [ISC, and MIT for the icons derived from Feather](assets/vendor/LICENSE-lucide.md), and from [Simple Icons](https://simpleicons.org) under [CC0-1.0, with the exceptions listed in its notice](assets/vendor/LICENSE-simple-icons.md). Brand icons are trademarks of their owners. The example in `examples/` is generated from [psf/requests](https://github.com/psf/requests) (Apache-2.0).

@@ -2,6 +2,17 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-08
+
+### Added
+
+- Nodes of the system context, data flow, domain model, and state machine views can carry an optional `icon`, drawn in the node header in place of the built-in person and data store glyphs. A name picks a bundled generic icon from Lucide (40 icons such as `database`, `server`, `user`), a bundled brand logo from Simple Icons (44 logos such as `postgresql`, `redis`, `apachekafka`), or a custom `.svg` or `.png` file in `.codeviz/icons/`, which wins over a bundled icon of the same name. Bundled icons take the color of the node's kind label in every mode. Nodes without an icon look as before.
+- `--refresh` rejects an icon name that resolves to nothing, with close names, an icon on an `initial` or `final` state node, and a custom icon file over 256 KB.
+- A new `icons` command (`codeviz.py icons --project <root>`) prints the generic, brand, and custom icon names as JSON.
+- The payload has a new `icons` field with only the icons that its nodes use, so an `--export` file draws them offline. `/view-compare.json` also returns the icons of the two versions it compares, and the live viewer picks up a new or changed custom icon file.
+- With `--diff`, a changed `icon` marks the node `~` in **Diff**, and the inspector shows the old and new names.
+- `tools/build_icons.py` regenerates `assets/vendor/icons.json` from the `lucide-static` and `simple-icons` npm packages. The licenses are in `assets/vendor/LICENSE-lucide.md` and `assets/vendor/LICENSE-simple-icons.md`.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

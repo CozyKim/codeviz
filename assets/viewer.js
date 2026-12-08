@@ -850,6 +850,7 @@
         kind,
         label: asText(item.label, id),
         description: asText(item.description),
+        icon: asText(item.icon),
         attributes,
         index: idx,
         ...normalizeEvidence(item),
@@ -995,6 +996,7 @@
       moduleDiffs: asRecord(source.moduleDiffs),
       moduleViews: asRecord(source.moduleViews),
       viewErrors: Array.isArray(source.viewErrors) ? source.viewErrors.map((v) => asText(v)) : [],
+      icons: asRecord(source.icons),
       ...Object.fromEntries(VIEW_KEYS.map((key) => [key, normalizeViewList(source, key)])),
       hasHistory: Boolean(source.removedViews && typeof source.removedViews === "object"),
       removedViews: Object.fromEntries(VIEW_KEYS.map((key) => [key, normalizeRemovedViews(source, key)])),
@@ -1242,6 +1244,7 @@
   const NO_VERSION = "none";
   const VERSION_PARAMS = { a: "va", b: "vb" };
   const comparisons = new Map();
+  const comparedIcons = {};
 
   function defaultVersions(view) {
     return { a: view.history?.selected || NO_VERSION, b: "current" };
@@ -1283,6 +1286,7 @@
     const response = await fetch(`./view-compare.json?${query}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const raw = asRecord(await response.json());
+    Object.assign(comparedIcons, asRecord(raw.icons));
     const compared = normalizeHistory({ status: "matched", viewFields: raw.viewFields, pairs: raw.pairs }, key, 0);
     const oneSided = (status, gone) =>
       Object.fromEntries(
@@ -5283,6 +5287,7 @@
     label: "Label",
     kind: "Kind",
     description: "Description",
+    icon: "Icon",
     sourceCardinality: "Source cardinality",
     targetCardinality: "Target cardinality",
   };
@@ -5515,6 +5520,41 @@
     const box = $(`${mode}-base-missing`);
     box.hidden = !view?.missing;
     box.querySelector("strong").textContent = view?.missing || "";
+  }
+
+  const ICON_SHAPE_ATTRS = {
+    path: ["d"],
+    circle: ["cx", "cy", "r"],
+    ellipse: ["cx", "cy", "rx", "ry"],
+    line: ["x1", "y1", "x2", "y2"],
+    polyline: ["points"],
+    polygon: ["points"],
+    rect: ["x", "y", "width", "height", "rx", "ry"],
+  };
+  const ICON_PAINT = {
+    stroke: { fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" },
+    fill: { fill: "currentColor" },
+  };
+  const ICON_HREF_RE = /^data:image\/(?:svg\+xml|png);base64,/;
+
+  function appendNodeIcon(g, name) {
+    const icon = asRecord(state.payload.icons[name] || comparedIcons[name]);
+    const slot = { class: "i-node-icon", x: "12", y: "8", width: "18", height: "18" };
+    if (typeof icon.href === "string" && ICON_HREF_RE.test(icon.href)) {
+      g.appendChild(svgElement("image", { ...slot, href: icon.href }));
+      return true;
+    }
+    if (!Object.hasOwn(ICON_PAINT, icon.paint) || !Array.isArray(icon.shapes)) return false;
+    const box = svgElement("svg", { ...slot, viewBox: "0 0 24 24", ...ICON_PAINT[icon.paint] });
+    for (const shape of icon.shapes) {
+      const [tag, rawAttrs] = Array.isArray(shape) ? shape : [];
+      if (!Object.hasOwn(ICON_SHAPE_ATTRS, tag)) continue;
+      const attrs = asRecord(rawAttrs);
+      const kept = ICON_SHAPE_ATTRS[tag].filter((key) => Object.hasOwn(attrs, key));
+      box.appendChild(svgElement(tag, Object.fromEntries(kept.map((key) => [key, attrs[key]]))));
+    }
+    g.appendChild(box);
+    return true;
   }
 
   async function renderInterpretedMode(mode, forceFit = false) {
@@ -5805,7 +5845,9 @@
           })
         );
         let textX = 14;
-        if (mode === "context" && node.kind === "person") {
+        if (node.icon && appendNodeIcon(g, node.icon)) {
+          textX = 36;
+        } else if (mode === "context" && node.kind === "person") {
           g.appendChild(svgElement("circle", { cx: "20", cy: "17", r: "4.5", fill: "#aa9cff" }));
           g.appendChild(svgElement("path", { d: "M 12 28 C 12 22, 28 22, 28 28 Z", fill: "#aa9cff" }));
           textX = 36;
