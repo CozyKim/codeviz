@@ -17,6 +17,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 - **No server, no install, no network.** Double-click the file and it opens in any modern browser, even offline.
 - **Easy to share.** Attach it to a pull request, an issue, a chat thread, or an email, or drop it on any static host.
 - **Same viewer as the live mode.** Search, zoom, drill-down, focus mode, and the evidence inspector all work in the exported file.
+- **One diagram at a time, too.** Each diagram tab's **Export** button saves that diagram on its own as PNG, SVG, or a standalone HTML page, with its title and legend. It works in the exported file as well.
 - **Diffs too.** `--export` combines with `--diff [--base <rev>]`, so you can share how a change moved the architecture. The file opens on the **Changes** tab, with the review popup and whole-module diffs. It also carries each diagram's version at the base, so **Diff** and **Base** work in the shared file.
 
 👉 Try it: download [`examples/requests.html`](examples/requests.html) (generated from [psf/requests](https://github.com/psf/requests) at commit `3c7baaa`) and open it in your browser. The diagram screenshots on this page were taken from that file with all network access blocked.
@@ -33,7 +34,7 @@ python3 scripts/codeviz.py --project path/to/your/repo --export codeviz.html
 | Domain model | Agent, with code evidence | What are the core entities and values, and how do they relate? |
 | State machine | Agent, with code evidence | Which events and conditions change an object's state? |
 
-Every diagram except the size treemap has a **Legend** button that names the colors, lines, and tags it uses.
+Every diagram except the size treemap has a **Legend** button that names the colors, lines, and tags it uses. Every diagram has an **Export** button that saves the whole diagram, as it is drawn now, as PNG, SVG, or HTML, with a title and the same legend below it.
 
 A node in a system context, data flow, domain model, or state machine can show an icon in its header: a bundled generic icon such as `database`, `server`, or `user`, a bundled technology logo such as `postgresql`, `redis`, or `apachekafka`, or your own `.svg` or `.png` file in `.codeviz/icons/`. Your own file wins over a bundled icon of the same name. `codeviz.py icons` lists every name you can use.
 

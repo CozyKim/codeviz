@@ -6,6 +6,7 @@ All notable changes to codeviz are recorded in this file. The format follows [Ke
 
 ### Added
 
+- Each diagram tab has an **Export** button that saves the diagram on its own as **PNG**, **SVG**, or a standalone **HTML** page. The file holds the whole diagram as it is drawn now, whatever part the viewport shows, with a title, a subtitle naming the project and the diagram (and the **Diff** or **Base** line when it shows), and the same legend as the screen. The export runs in the browser, so it also works in an `--export` file with no network. PNG is drawn at 2x, and a diagram too large for the browser canvas is drawn smaller, with a toast that suggests SVG.
 - Nodes of the system context, data flow, domain model, and state machine views can carry an optional `icon`, drawn in the node header in place of the built-in person and data store glyphs. A name picks a bundled generic icon from Lucide (40 icons such as `database`, `server`, `user`), a bundled brand logo from Simple Icons (44 logos such as `postgresql`, `redis`, `apachekafka`), or a custom `.svg` or `.png` file in `.codeviz/icons/`, which wins over a bundled icon of the same name. Bundled icons take the color of the node's kind label in every mode. Nodes without an icon look as before.
 - `--refresh` rejects an icon name that resolves to nothing, with close names, an icon on an `initial` or `final` state node, and a custom icon file over 256 KB.
 - A new `icons` command (`codeviz.py icons --project <root>`) prints the generic, brand, and custom icon names as JSON.
