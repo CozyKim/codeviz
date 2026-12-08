@@ -29,6 +29,24 @@ NO_SNAPSHOT_NOTE = "No saved diagram matches this base. Snapshots are recorded o
 NO_BASE_COMMIT_NOTE = "There is no diagram history before the first commit."
 
 
+def orders_domain(icon):
+    return {
+        "name": "orders",
+        "title": "Orders",
+        "nodes": [
+            {
+                "id": "order",
+                "kind": "entity",
+                "label": "Order",
+                "description": "An order.",
+                "path": "src/app/orders.py",
+                "icon": icon,
+            }
+        ],
+        "relationships": [],
+    }
+
+
 def flow(title, *steps, name="flow"):
     return {
         "name": name,
@@ -692,6 +710,8 @@ class CompareEndpointTests(RepoTestCase):
         repo.delete_view("sequences", "gone")
         broken = content_hash(repo.save("sequence", flow("B0", PLACE, name="broken")))
         (views / "broken.json").write_text("{", encoding="utf-8")
+        boxed = content_hash(repo.save("domain", orders_domain("box")))
+        repo.save("domain", orders_domain("database"))
         payload_history = history_of(repo.payload(base), "flow")
 
         proc = subprocess.Popen(
@@ -718,7 +738,8 @@ class CompareEndpointTests(RepoTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.getheader("Cache-Control"), "no-store")
         self.assertEqual(resp.getheader("Content-Type"), "application/json; charset=utf-8")
-        self.assertEqual(set(body), {"a", "b", "viewFields", "pairs"})
+        self.assertEqual(set(body), {"a", "b", "viewFields", "pairs", "icons"})
+        self.assertEqual(body["icons"], {})
         self.assertEqual((body["a"]["title"], body["b"]["title"]), ("V0", "V1"))
         self.assertEqual(body["viewFields"], ["title"])
         self.assertEqual(
@@ -750,6 +771,11 @@ class CompareEndpointTests(RepoTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(body["viewFields"], [])
         self.assertEqual({row["status"] for row in body["pairs"]["steps"]}, {"same"})
+
+        resp, body = get(f"type=domain&name=orders&a={boxed}&b=current")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(sorted(body["icons"]), ["box", "database"])
+        self.assertEqual(body["pairs"]["nodes"][0]["fields"], ["icon"])
 
         resp, body = get(f"type=sequence&name=gone&a={gone}&b={gone}")
         self.assertEqual((resp.status, body["a"]["title"]), (200, "Gone"))
@@ -876,6 +902,14 @@ class CompareTests(unittest.TestCase):
             rows(result, "nodes"),
             [(0, 0, "modified", ["focal"]), (1, 1, "modified", ["focal"]), (2, 2, "same", [])],
         )
+
+    def test_a_new_icon_modifies_the_node(self):
+        before = network([node("db", icon="database"), node("api")])
+        after = network([node("db", icon="postgresql"), node("api", icon="")])
+
+        result = view_history.compare("dataflow", before, after)
+
+        self.assertEqual(rows(result, "nodes"), [(0, 0, "modified", ["icon"]), (1, 1, "same", [])])
 
     def test_a_cardinality_change_modifies_the_relationship(self):
         nodes = [node("order"), node("line")]
@@ -1102,6 +1136,20 @@ class PayloadTests(RepoTestCase):
         self.assertEqual([view["name"] for view in payload["removedViews"]["sequences"]], ["gone"])
         self.assertEqual(payload["historyNote"], "")
         json.dumps(payload)
+
+    def test_a_diff_payload_carries_the_icons_of_the_base_version(self):
+        repo = self.repo()
+        repo.init()
+        base = repo.commit("base")
+        repo.save("domain", orders_domain("database"))
+        repo.edit("src/app/orders.py", "return 1", "return 5")
+        repo.save("domain", orders_domain("postgresql"))
+
+        payload = repo.payload(base)
+        history = history_of(payload, "orders", "domains")
+
+        self.assertEqual(history["pairs"]["nodes"][0]["fields"], ["icon"])
+        self.assertEqual(sorted(payload["icons"]), ["database", "postgresql"])
 
     def test_a_plain_payload_is_unchanged_by_history(self):
         repo, _ = self._repo_with_views()

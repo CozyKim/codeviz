@@ -31,7 +31,7 @@ _ITEM_FIELDS = {
     "state": ("nodes", "relationships"),
 }
 _COMPARED_FIELDS = {
-    "nodes": ("label", "kind", "description", "attributes", "focal"),
+    "nodes": ("label", "kind", "description", "icon", "attributes", "focal"),
     "relationships": ("label", "sourceCardinality", "targetCardinality"),
     "steps": ("label",),
 }

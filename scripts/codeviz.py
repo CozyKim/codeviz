@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from analysis_engine import analyze, working_signature
 from code_diff import doc_rows, module_diffs, symbol_changes, symbol_source_rows, unparsed
+import node_icons
 import view_history
 from view_impact import ChangeIndex, annotate_views
 
@@ -36,6 +37,7 @@ _NETWORK_NODE_KINDS = {
     "domain": frozenset({"entity", "value"}),
     "state": frozenset({"state", "initial", "final"}),
 }
+_ICON_LESS_KINDS = frozenset({"initial", "final"})
 _VIEW_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _HEX_RE = re.compile(r"[0-9a-fA-F]+")
 _SCAN_CACHE_VERSION = 5
@@ -344,6 +346,22 @@ def store_interpreted_view(root, state, graph, candidate, view_type):
         except ValueError as exc:
             errors.append(f"{label}: {exc}")
 
+        icon = None
+        try:
+            icon = optional_text(item, "icon")
+        except ValueError as exc:
+            errors.append(f"{label}: {exc}")
+        if icon is not None:
+            if not node_icons.ICON_NAME_RE.fullmatch(icon):
+                errors.append(f"{label}: icon must be lowercase letters, digits and hyphens")
+            elif kind in _ICON_LESS_KINDS:
+                errors.append(f"{label}: {kind} nodes cannot have an icon")
+            else:
+                try:
+                    node_icons.load(state / "icons", icon)
+                except node_icons.IconError as exc:
+                    errors.append(f"{label}: {exc}")
+
         attributes = None
         try:
             attributes = optional_text_list(item, "attributes")
@@ -360,6 +378,8 @@ def store_interpreted_view(root, state, graph, candidate, view_type):
                 "label": node_label,
                 "description": node_desc,
             }
+            if icon is not None:
+                node["icon"] = icon
             if attributes is not None:
                 node["attributes"] = attributes
             node.update(evidence)
@@ -647,6 +667,12 @@ def _views_signature(root, state, non_python_paths):
                     )
                 except OSError:
                     digest.update(f"{folder}/{path.name}\0missing\0".encode())
+    for path in node_icons.custom_files(state / "icons").values():
+        try:
+            stat = path.stat()
+            digest.update(f"icons/{path.name}\0{stat.st_mtime_ns}\0{stat.st_size}\0".encode())
+        except OSError:
+            digest.update(f"icons/{path.name}\0missing\0".encode())
     for relpath in sorted(non_python_paths):
         resolved = resolve_repo_file(root, relpath)
         if resolved is None:
@@ -660,6 +686,15 @@ def _views_signature(root, state, non_python_paths):
             except OSError:
                 digest.update(f"np:{relpath}\0unreadable\0".encode())
     return digest.hexdigest()
+
+
+def _icon_names(views):
+    for view in views:
+        history = view.get("history") or {}
+        for version in (view, history.get("before") or {}):
+            for node in version.get("nodes", ()):
+                if node.get("icon"):
+                    yield node["icon"]
 
 
 def _stat_signature(path):
@@ -1113,6 +1148,12 @@ class Project:
                 payload["rawImpacts"] = True
             if self.base_key:
                 payload["baseCommit"] = self.base_key[:8]
+        shown_views = [
+            view
+            for folder in _INTERPRETED_VIEW_FOLDERS.values()
+            for view in (*payload[folder], *payload.get("removedViews", {}).get(folder, ()))
+        ]
+        payload["icons"] = node_icons.table(self.state / "icons", _icon_names(shown_views))
 
         self._non_python_paths = _collect_non_python_paths(payload, graph)
         updated_sig = (
@@ -1325,8 +1366,14 @@ def serve(project, no_open, port=0):
                 if before is None or after is None:
                     self.send_error(404)
                     return
+                icons = node_icons.table(project.state / "icons", _icon_names((before, after)))
                 content = encode(
-                    {"a": before, "b": after, **view_history.compare(view_type, before, after)}
+                    {
+                        "a": before,
+                        "b": after,
+                        **view_history.compare(view_type, before, after),
+                        "icons": icons,
+                    }
                 )
                 mime, cache_control, response_etag = (
                     "application/json; charset=utf-8",
@@ -1366,7 +1413,7 @@ def serve(project, no_open, port=0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["init", "inspect", "changes"])
+    parser.add_argument("command", nargs="?", choices=["init", "inspect", "changes", "icons"])
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--diff", action="store_true")
     parser.add_argument("--base", metavar="GIT_REV")
@@ -1388,7 +1435,7 @@ def main():
     parser.add_argument("--limit", type=int, default=100, help="Max files in inspect")
     args = parser.parse_args()
 
-    if args.command == "init":
+    if args.command in {"init", "icons"}:
         if (
             args.diff
             or args.base
@@ -1402,7 +1449,7 @@ def main():
             or args.path
             or args.symbols
         ):
-            parser.error("init accepts only --project")
+            parser.error(f"{args.command} accepts only --project")
     elif args.command == "inspect":
         if (
             args.diff
@@ -1468,6 +1515,12 @@ def main():
         )
     elif args.command == "changes":
         print(encode(project.changes(base=args.base)).decode("utf-8"))
+    elif args.command == "icons":
+        print(
+            encode(
+                {"project": str(root), **node_icons.catalog(project.state / "icons")}
+            ).decode("utf-8")
+        )
     elif args.refresh:
         graph = project.scan()
         if args.input:
