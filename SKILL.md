@@ -23,13 +23,13 @@ Replace `<root>` with the path of the project to analyze, and `<skill-dir>` with
   - Prints JSON with available `generic`, `brands`, and `custom` icon names.
 - **Compare changes (`--diff`)**: by default, `--diff` compares `HEAD` with the working tree. For a merge commit, use `--diff --base HEAD^1`. For a fast-forward merge, pass the commit just before the merge as `--base`. By default, `#graph` edges ignore import line shifts and `Indirect (via imports)` ignores docstring, comment, and formatting-only changes (checking AST `codeHash`); pass `--raw-impacts` to include raw source edits and line shifts in edges and indirect impacts.
   - Opens on the **Changes** tab (`#changes`) showing affected views, changed modules, and a review popup, and compares each saved interpreted view against its `--base` snapshot (**Current**, **Diff**, **Base**) recorded automatically in `.codeviz/history/` on every `--refresh`.
-  - For viewer UI details (change and diagram marks, `A → B` version pickers, diff popups, line-reference copy, and `--export` limits), see [references/design.md](references/design.md).
+  - For viewer UI details (change and diagram marks, `A → B` version pickers, diff popups, line-reference copy, and `--export` limits), see [references/viewer.md](references/viewer.md).
 - **Create or update an interpreted view (`--refresh`)**: `python3 <skill-dir>/scripts/codeviz.py --project <root> --refresh <TYPE> [--input <candidate|->]`. `<TYPE>` is one of `sequence`, `context`, `dataflow`, `domain`, `state`. Use `--input -` to pipe the candidate through standard input.
 
 ## Static diagrams (`#graph`, `#treemap`)
 
 - `#graph` (module dependency graph, resolving package re-exports to defining modules) and `#treemap` (file byte size; includes deleted files with `--diff`) are generated automatically from static analysis.
-- Every diagram tab has an **Export** button (**PNG**, **SVG**, **HTML**) to save a single diagram as currently shown; point the user to it when they want to share one diagram rather than the whole viewer. For package clustering, focus depth, cycle filtering, and other viewer interactions, see [references/design.md](references/design.md).
+- Every diagram tab has an **Export** button (**PNG**, **SVG**, **HTML**) to save a single diagram as currently shown; point the user to it when they want to share one diagram rather than the whole viewer. For package clustering, focus depth, cycle filtering, and other viewer interactions, see [references/viewer.md](references/viewer.md).
 
 ## `codeviz init` procedure
 

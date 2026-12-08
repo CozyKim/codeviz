@@ -2,6 +2,12 @@
 
 All notable changes to codeviz are recorded in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.2] - 2026-12-08
+
+### Changed
+
+- Split `references/design.md` into `design.md`, `contracts.md`, `history.md`, and `viewer.md` for progressive loading, and updated `SKILL.md` viewer-UI links to point directly to `references/viewer.md`.
+
 ## [0.5.1] - 2026-12-08
 
 ### Added
